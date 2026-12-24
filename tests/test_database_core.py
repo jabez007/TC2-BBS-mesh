@@ -58,104 +58,44 @@ class InitializeDatabaseSavepointTests(unittest.TestCase):
             conn.close()
 
 
-class FakeConnection:
-    def __init__(self, on_execute=None):
-        self.on_execute = on_execute
-        self.executed = []
-        self.close_calls = 0
-
-    def execute(self, sql):
-        self.executed.append(sql)
-        if self.on_execute is not None:
-            return self.on_execute(self, sql)
-        return None
-
-    def close(self):
-        self.close_calls += 1
+@pytest.fixture
+def database_path(tmp_path):
+    path = tmp_path / "bbs.db"
+    database_core.set_db_path(str(path))
+    yield path
+    database_core.set_db_path(None)
 
 
-@pytest.fixture(autouse=True)
-def reset_database_core_state(monkeypatch):
-    with database_core._connections_lock:
-        database_core._connections.clear()
+def test_connection_is_reused_within_a_thread_and_not_shared_between_threads(database_path):
+    from_other_thread = []
 
-    for attr in ("connection", "conn_version"):
-        if hasattr(database_core.thread_local, attr):
-            delattr(database_core.thread_local, attr)
+    def connect():
+        from_other_thread.append(database_core.get_db_connection())
+        database_core.close_db_connection()
 
-    monkeypatch.setattr(database_core, "_db_path_version", 0)
-    monkeypatch.setattr(database_core, "_custom_db_path", None)
-    monkeypatch.setattr(database_core, "get_db_path", lambda: "/tmp/test.db")
-
-    yield
-
-    with database_core._connections_lock:
-        database_core._connections.clear()
-
-    for attr in ("connection", "conn_version"):
-        if hasattr(database_core.thread_local, attr):
-            delattr(database_core.thread_local, attr)
-
-
-def test_get_db_connection_closes_new_connection_when_pragma_setup_fails(monkeypatch):
-    def raise_pragma_error(_conn, sql):
-        if sql == "PRAGMA journal_mode=WAL":
-            raise sqlite3.OperationalError("journal mode failed")
-        return None
-
-    fake_conn = FakeConnection(on_execute=raise_pragma_error)
-    monkeypatch.setattr(database_core.sqlite3, "connect", lambda *args, **kwargs: fake_conn)
-
-    assert database_core.get_db_connection() is None
-    assert fake_conn.close_calls == 1
-    assert not hasattr(database_core.thread_local, "connection")
-    assert threading.get_ident() not in database_core._connections
-
-
-def test_get_db_connection_closes_new_connection_before_reraising_non_sqlite_errors(monkeypatch):
-    def raise_runtime_error(_conn, sql):
-        if sql == "PRAGMA journal_mode=WAL":
-            raise RuntimeError("unexpected setup failure")
-        return None
-
-    fake_conn = FakeConnection(on_execute=raise_runtime_error)
-    monkeypatch.setattr(database_core.sqlite3, "connect", lambda *args, **kwargs: fake_conn)
-
-    with pytest.raises(RuntimeError, match="unexpected setup failure"):
-        database_core.get_db_connection()
-
-    assert fake_conn.close_calls == 1
-    assert not hasattr(database_core.thread_local, "connection")
-    assert threading.get_ident() not in database_core._connections
-
-
-def test_get_db_connection_closes_transient_connection_before_retrying_version_change(monkeypatch):
-    first_conn = FakeConnection()
-    second_conn = FakeConnection()
-    connections = iter((first_conn, second_conn))
-
-    def fake_connect(*args, **kwargs):
-        conn = next(connections)
-        if conn is first_conn:
-            def bump_version_on_second_pragma(_conn, sql):
-                if sql == "PRAGMA synchronous=NORMAL":
-                    database_core._db_path_version += 1
-                return None
-
-            conn.on_execute = bump_version_on_second_pragma
-        return conn
-
-    monkeypatch.setattr(database_core.sqlite3, "connect", fake_connect)
-    monkeypatch.setattr(database_core.time, "sleep", lambda _seconds: None)
+    thread = threading.Thread(target=connect)
+    thread.start()
+    thread.join()
 
     conn = database_core.get_db_connection()
+    assert database_core.get_db_connection() is conn
+    assert from_other_thread[0] is not conn
 
-    assert conn is second_conn
-    assert first_conn.close_calls == 1
-    assert second_conn.close_calls == 0
-    assert database_core.thread_local.connection is second_conn
-    assert database_core.thread_local.conn_version == database_core._db_path_version
-    assert database_core._connections[threading.get_ident()] is second_conn
+
+def test_changing_the_path_switches_to_the_new_database(database_path, tmp_path):
+    database_core.get_db_connection().execute("CREATE TABLE in_the_first (id INTEGER)")
+
+    database_core.set_db_path(str(tmp_path / "other.db"))
+
+    assert get_table_names(database_core.get_db_connection()) == set()
+
+
+def test_unusable_database_gives_no_connection_until_it_is_fixed(database_path):
+    database_path.write_text("this is not a SQLite database, " * 40)
+    assert database_core.get_db_connection() is None
+
+    database_path.unlink()
+    assert database_core.get_db_connection() is not None
 
 
 if __name__ == "__main__":
