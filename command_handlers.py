@@ -151,96 +151,116 @@ def handle_stats_steps(sender_id, message, step, driver):
         handle_stats_command(sender_id, driver)
 
 
+boards = ["General", "Info", "News", "Urgent"]
+board_letters = {'g': 0, 'i': 1, 'n': 2, 'u': 3}
+
+
+def _find_board(choice):
+    """Returns the board for a letter or a number, or None if there is no such board."""
+    index = board_letters.get(choice, choice)
+    try:
+        index = int(index)
+    except ValueError:
+        return None
+    return boards[index] if 0 <= index < len(boards) else None
+
+
+def _choose_board(sender_id, message, state, driver, bbs_nodes):
+    board_name = _find_board(message.lower().strip())
+    if board_name is None:
+        send_message("Invalid board selection. Please choose a letter [G,I,N,U] or number [0-3].", sender_id, driver)
+        handle_bulletin_command(sender_id, driver)
+        return
+
+    bulletins = get_bulletins(board_name)
+    send_message(f"{board_name} has {len(bulletins)} messages.\n[R]ead  [P]ost", sender_id, driver)
+    update_user_state(sender_id, {'command': 'BULLETIN_ACTION', 'step': 2, 'board': board_name})
+
+
+def _choose_board_action(sender_id, message, state, driver, bbs_nodes):
+    if message.lower() == 'r':
+        _list_bulletins(sender_id, state['board'], driver)
+    elif message.lower() == 'p':
+        _start_bulletin(sender_id, state['board'], driver)
+
+
+def _list_bulletins(sender_id, board_name, driver):
+    bulletins = get_bulletins(board_name)
+    if not bulletins:
+        send_message(f"No bulletins in {board_name}.", sender_id, driver)
+        handle_help_command(sender_id, driver, 'bbs')
+        return
+
+    send_message(f"Select a bulletin number to view from {board_name}:", sender_id, driver)
+    for bulletin in bulletins:
+        send_message(f"[{bulletin[0]}] {bulletin[1]}", sender_id, driver)
+    update_user_state(sender_id, {'command': 'BULLETIN_READ', 'step': 3, 'board': board_name})
+
+
+def _start_bulletin(sender_id, board_name, driver):
+    if board_name.lower() == 'urgent' and not _may_post_urgent(sender_id, driver):
+        send_message("You don't have permission to post to this board.", sender_id, driver)
+        handle_help_command(sender_id, driver, 'bbs')
+        return
+
+    send_message("What is the subject of your bulletin? Keep it short.", sender_id, driver)
+    update_user_state(sender_id, {'command': 'BULLETIN_POST', 'step': 4, 'board': board_name})
+
+
+def _may_post_urgent(sender_id, driver):
+    """Everyone may post to the Urgent board unless allowed_nodes lists who can."""
+    node_id = get_sender_id(sender_id, driver)
+    allowed_nodes = getattr(driver, 'allowed_nodes', None) or []
+    logger.debug(f"Checking permissions for node_id: {node_id} against {len(allowed_nodes)} allowed nodes")
+    return not allowed_nodes or node_id in allowed_nodes
+
+
+def _show_bulletin(sender_id, message, state, driver, bbs_nodes):
+    try:
+        content_data = get_bulletin_content(int(message))
+        if content_data:
+            sender_short_name, date, subject, content, _unique_id = content_data
+            send_message(f"From: {sender_short_name}\nDate: {date}\nSubject: {subject}\n- - - - - - -\n{content}", sender_id, driver)
+        else:
+            send_message("Bulletin not found.", sender_id, driver)
+    except (ValueError, TypeError):
+        send_message("Invalid bulletin selection.", sender_id, driver)
+
+    handle_help_command(sender_id, driver, 'bbs')
+
+
+def _set_bulletin_subject(sender_id, message, state, driver, bbs_nodes):
+    send_message("Send the contents of your bulletin. Send a message with END when finished.", sender_id, driver)
+    update_user_state(sender_id, {'command': 'BULLETIN_POST_CONTENT', 'step': 5, 'board': state['board'], 'subject': message, 'content': ''})
+
+
+def _add_bulletin_text(sender_id, message, state, driver, bbs_nodes):
+    if message.lower() != "end":
+        state['content'] += message + "\n"
+        update_user_state(sender_id, state)
+        return
+
+    board = state['board']
+    subject = state['subject']
+    sender_short_name = get_sender_short_name(sender_id, driver)
+    if not add_bulletin(board, sender_short_name, subject, state['content'], bbs_nodes, driver):
+        send_message("Your bulletin couldn't be saved. Send END to try again.", sender_id, driver)
+        return
+    send_message(f"Your bulletin '{subject}' has been posted to {board}.\n(╯°□°)╯📄📌[{board}]", sender_id, driver)
+    handle_help_command(sender_id, driver, 'bbs')
+
+
+bulletin_steps = {
+    1: _choose_board,
+    2: _choose_board_action,
+    3: _show_bulletin,
+    4: _set_bulletin_subject,
+    5: _add_bulletin_text,
+}
+
+
 def handle_bb_steps(sender_id, message, step, state, driver, bbs_nodes):
-    boards = {0: "General", 1: "Info", 2: "News", 3: "Urgent"}
-    # Letter to ID mapping
-    board_map = {'g': 0, 'i': 1, 'n': 2, 'u': 3}
-    
-    if step == 1:
-        msg_lower = message.lower().strip()
-        if msg_lower == 'e':
-            handle_help_command(sender_id, driver, 'bbs')
-            return
-            
-        board_index = None
-        if msg_lower in board_map:
-            board_index = board_map[msg_lower]
-        else:
-            try:
-                board_index = int(msg_lower)
-            except ValueError:
-                pass
-
-        if board_index is None or board_index not in boards:
-            send_message("Invalid board selection. Please choose a letter [G,I,N,U] or number [0-3].", sender_id, driver)
-            handle_bulletin_command(sender_id, driver)
-            return
-            
-        board_name = boards[board_index]
-        bulletins = get_bulletins(board_name)
-        response = f"{board_name} has {len(bulletins)} messages.\n[R]ead  [P]ost"
-        send_message(response, sender_id, driver)
-        update_user_state(sender_id, {'command': 'BULLETIN_ACTION', 'step': 2, 'board': board_name})
-
-    elif step == 2:
-        board_name = state['board']
-        if message.lower() == 'r':
-            bulletins = get_bulletins(board_name)
-            if bulletins:
-                send_message(f"Select a bulletin number to view from {board_name}:", sender_id, driver)
-                for bulletin in bulletins:
-                    send_message(f"[{bulletin[0]}] {bulletin[1]}", sender_id, driver)
-                update_user_state(sender_id, {'command': 'BULLETIN_READ', 'step': 3, 'board': board_name})
-            else:
-                send_message(f"No bulletins in {board_name}.", sender_id, driver)
-                handle_bb_steps(sender_id, 'e', 1, state, driver, bbs_nodes)
-        elif message.lower() == 'p':
-            if board_name.lower() == 'urgent':
-                node_id = get_sender_id(sender_id, driver)
-                allowed_nodes = getattr(driver, 'allowed_nodes', [])
-                logger.debug(f"Checking permissions for node_id: {node_id} against {len(allowed_nodes) if allowed_nodes else 0} allowed nodes")
-                if allowed_nodes and node_id not in allowed_nodes:
-                    send_message("You don't have permission to post to this board.", sender_id, driver)
-                    handle_bb_steps(sender_id, 'e', 1, state, driver, bbs_nodes)
-                    return
-            send_message("What is the subject of your bulletin? Keep it short.", sender_id, driver)
-            update_user_state(sender_id, {'command': 'BULLETIN_POST', 'step': 4, 'board': board_name})
-
-    elif step == 3:
-        try:
-            bulletin_id = int(message)
-            content_data = get_bulletin_content(bulletin_id)
-            if content_data:
-                sender_short_name, date, subject, content, _unique_id = content_data
-                send_message(f"From: {sender_short_name}\nDate: {date}\nSubject: {subject}\n- - - - - - -\n{content}", sender_id, driver)
-            else:
-                send_message("Bulletin not found.", sender_id, driver)
-        except (ValueError, TypeError):
-            send_message("Invalid bulletin selection.", sender_id, driver)
-            
-        board_name = state['board']
-        handle_bb_steps(sender_id, 'e', 1, state, driver, bbs_nodes)
-
-    elif step == 4:
-        subject = message
-        send_message("Send the contents of your bulletin. Send a message with END when finished.", sender_id, driver)
-        update_user_state(sender_id, {'command': 'BULLETIN_POST_CONTENT', 'step': 5, 'board': state['board'], 'subject': subject, 'content': ''})
-
-    elif step == 5:
-        if message.lower() == "end":
-            board = state['board']
-            subject = state['subject']
-            content = state['content']
-            sender_short_name = get_sender_short_name(sender_id, driver)
-            if not add_bulletin(board, sender_short_name, subject, content, bbs_nodes, driver):
-                send_message("Your bulletin couldn't be saved. Send END to try again.", sender_id, driver)
-                return
-            send_message(f"Your bulletin '{subject}' has been posted to {board}.\n(╯°□°)╯📄📌[{board}]", sender_id, driver)
-            handle_bb_steps(sender_id, 'e', 1, state, driver, bbs_nodes)
-        else:
-            state['content'] += message + "\n"
-            update_user_state(sender_id, state)
-
+    bulletin_steps[step](sender_id, message, state, driver, bbs_nodes)
 
 
 def handle_mail_steps(sender_id, message, step, state, driver, bbs_nodes):
