@@ -133,7 +133,14 @@ Multi-Mode BBS Engine
         if self.config.get('low_power'):
             self.heartbeat_interval = 120
             self.keepalive_interval = max(self.keepalive_interval, 300)
-            logger.info(f"Low power mode enabled. Adjusting intervals: Heartbeat={self.heartbeat_interval}s, Keepalive={self.keepalive_interval}s, Watchdog={self.watchdog_timeout}s")
+            logger.info(f"Low power mode enabled. Adjusting intervals: Heartbeat={self.heartbeat_interval}s, Keepalive={self.keepalive_interval}s")
+
+        # On a quiet mesh, the reply to a keepalive is all that resets the
+        # watchdog, so a keepalive has to go out and be answered before it fires.
+        min_watchdog = 2 * self.keepalive_interval
+        if self.watchdog_timeout < min_watchdog:
+            logger.warning(f"Raising the watchdog timeout from {self.watchdog_timeout}s to {min_watchdog}s, twice the keepalive interval.")
+            self.watchdog_timeout = min_watchdog
 
         # Heartbeat Setup
         runtime_dir = os.path.join(os.getcwd(), "run")

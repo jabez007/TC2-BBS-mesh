@@ -14,6 +14,7 @@ from conftest import BBS_NUM, PEER_ID, _write_menu_config
 from meshtastic.mesh_interface import MeshInterface
 from meshtastic.protobuf import mesh_pb2
 
+import database_core
 from radio_drivers import MeshtasticDriver
 
 HOUR = 3600
@@ -76,6 +77,8 @@ def quiet_mesh(monkeypatch, tmp_path):
 
     yield app, radio, run
     server.shutdown_executor()
+    database_core.close_db_connection()
+    database_core.set_db_path(None)
 
 
 def test_silent_peer_does_not_stop_the_bbs(quiet_mesh):
@@ -100,3 +103,22 @@ def test_radio_that_stops_answering_is_dropped(quiet_mesh):
 
     # The default watchdog is 300 seconds, checked every 10.
     assert run() == pytest.approx(300, abs=20)
+
+
+@pytest.mark.parametrize("setting", ["low_power = True", "keepalive_interval = 300"])
+def test_long_keepalive_interval_keeps_the_session(quiet_mesh, monkeypatch, tmp_path, setting):
+    app, radio, run = quiet_mesh
+    config_file = tmp_path / "bbs.ini"
+    config_file.write_text(
+        "[interface]\ntype = serial\n\n"
+        f"[database]\ndb_path = {tmp_path / 'bbs.db'}\n\n"
+        f"[healthcheck]\n{setting}\n",
+        encoding="utf-8",
+    )
+    for name in ("BBS_KEEPALIVE_INTERVAL", "BBS_WATCHDOG_TIMEOUT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(sys, "argv", ["server.py", "--config", str(config_file)])
+    app._setup_config()
+
+    assert run() >= HOUR
+    assert set(radio.asked) == {BBS_NUM}
