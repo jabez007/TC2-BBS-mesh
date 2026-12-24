@@ -3,6 +3,8 @@ import logging
 import threading
 from contextlib import contextmanager
 
+from meshtastic.protobuf import admin_pb2, portnums_pb2
+
 logger = logging.getLogger(__name__)
 
 
@@ -92,12 +94,12 @@ class BaseRadioDriver(abc.ABC):
         raise NotImplementedError
 
     @abc.abstractmethod
-    def getNode(self, node_id):
+    def send_keepalive(self):
         """
-        Retrieves a node object for direct interaction (e.g., keepalives).
+        Asks the local radio for a reply, without waiting for it.
 
-        Args:
-            node_id (str): The unique string ID of the node.
+        The reply arrives as an ordinary received packet, which shows the radio
+        is still answering. Must not transmit over the air or block.
         """
         raise NotImplementedError
 
@@ -202,9 +204,16 @@ class MeshtasticDriver(BaseRadioDriver):
             return node_info["user"].get("shortName")
         return None
 
-    def getNode(self, node_id):
+    def send_keepalive(self):
+        # Not interface.getNode(): it waits up to 15 minutes for an answer and
+        # then calls sys.exit(), which stops the whole BBS.
         with self._driver_call() as interface:
-            return interface.getNode(node_id)
+            interface.sendData(
+                admin_pb2.AdminMessage(get_device_metadata_request=True),
+                destinationId=interface.myInfo.my_node_num,
+                portNum=portnums_pb2.PortNum.ADMIN_APP,
+                wantResponse=True,
+            )
 
     def close(self):
         with self._lifecycle:
@@ -278,5 +287,5 @@ class MeshCoreStubDriver(BaseRadioDriver):
     def close(self):
         pass
 
-    def getNode(self, node_id):
-        return None
+    def send_keepalive(self):
+        pass

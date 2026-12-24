@@ -267,15 +267,10 @@ Multi-Mode BBS Engine
             ):
                 try:
                     logger.debug("Mesh quiet, sending keepalive...")
-                    target = (
-                        self.driver.bbs_nodes[0]
-                        if self.driver.bbs_nodes
-                        else self.driver.get_my_node_id()
-                    )
-                    self.driver.getNode(target)
+                    self.driver.send_keepalive()
                     last_keepalive_sent = now
                 except Exception as e:
-                    logger.debug(f"Keepalive failed: {e}")
+                    logger.warning(f"Keepalive failed: {e}")
 
             self._write_heartbeat("CONNECTED", reader_alive=is_conn)
             time.sleep(self.heartbeat_interval)

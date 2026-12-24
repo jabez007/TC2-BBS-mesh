@@ -27,9 +27,6 @@ class BlockingInterface:
         self.allow_send_to_finish.wait(timeout=2)
         return {"text": text, "destinationId": destinationId}
 
-    def getNode(self, node_id):
-        return self.nodes.get(node_id)
-
     def close(self):
         self.close_calls += 1
         self.closed.set()
@@ -64,7 +61,7 @@ class MeshtasticDriverLifecycleTests(unittest.TestCase):
         self.assertFalse(interface.closed.is_set(), "driver closed before in-flight call finished")
 
         with self.assertRaises(DriverClosedError):
-            driver.getNode("!peer")
+            driver.send_keepalive()
 
         interface.allow_send_to_finish.set()
         send_thread.join(timeout=1)
