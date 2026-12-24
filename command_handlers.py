@@ -439,58 +439,74 @@ def handle_channel_directory_command(sender_id, driver):
     update_user_state(sender_id, {'command': 'CHANNEL_DIRECTORY', 'step': 1})
 
 
+def _choose_directory_action(sender_id, message, state, driver):
+    choice = message.lower()
+    if choice == 'x':
+        handle_help_command(sender_id, driver)
+    elif choice == 'v':
+        _list_directory(sender_id, driver)
+    elif choice == 'p':
+        send_message("Name your channel for the directory:", sender_id, driver)
+        update_user_state(sender_id, {'command': 'CHANNEL_DIRECTORY', 'step': 3})
+
+
+def _list_directory(sender_id, driver):
+    channels = get_channels()
+    if not channels:
+        send_message("No channels available in the directory.", sender_id, driver)
+        handle_channel_directory_command(sender_id, driver)
+        return
+
+    response = "Select a channel number to view:\n" + "\n".join(
+        [f"[{i}] {channel[0]}" for i, channel in enumerate(channels)])
+    send_message(response, sender_id, driver)
+    update_user_state(sender_id, {'command': 'CHANNEL_DIRECTORY', 'step': 2})
+
+
+def _show_channel(sender_id, message, state, driver):
+    try:
+        channel_index = int(message)
+        channels = get_channels()
+        if 0 <= channel_index < len(channels):
+            channel_name, channel_url = channels[channel_index]
+            send_message(f"Channel Name: {channel_name}\nChannel URL:\n{channel_url}", sender_id, driver)
+        else:
+            send_message("Invalid selection. Please choose a channel from the list.", sender_id, driver)
+    except ValueError:
+        send_message("Please enter a valid channel number.", sender_id, driver)
+
+    handle_channel_directory_command(sender_id, driver)
+
+
+def _set_channel_name(sender_id, message, state, driver):
+    send_message("Send a message with your channel URL or PSK:", sender_id, driver)
+    update_user_state(sender_id, {'command': 'CHANNEL_DIRECTORY', 'step': 4, 'channel_name': message})
+
+
+def _save_channel(sender_id, message, state, driver):
+    channel_name = state['channel_name']
+    bbs_nodes = getattr(driver, 'bbs_nodes', [])
+    if add_channel(channel_name, message, bbs_nodes, driver):
+        send_message(f"Your channel '{channel_name}' has been added to the directory.", sender_id, driver)
+    else:
+        send_message("Your channel couldn't be saved. Please try again later.", sender_id, driver)
+    handle_channel_directory_command(sender_id, driver)
+
+
+channel_directory_steps = {
+    1: _choose_directory_action,
+    2: _show_channel,
+    3: _set_channel_name,
+    4: _save_channel,
+}
+
+
 def handle_channel_directory_steps(sender_id, message, step, state, driver):
     message = message.strip()
     if len(message) == 2 and message[1] == 'x':
         message = message[0]
 
-    if step == 1:
-        choice = message
-        if choice.lower() == 'x':
-            handle_help_command(sender_id, driver)
-            return
-        elif choice.lower() == 'v':
-            channels = get_channels()
-            if channels:
-                response = "Select a channel number to view:\n" + "\n".join(
-                    [f"[{i}] {channel[0]}" for i, channel in enumerate(channels)])
-                send_message(response, sender_id, driver)
-                update_user_state(sender_id, {'command': 'CHANNEL_DIRECTORY', 'step': 2})
-            else:
-                send_message("No channels available in the directory.", sender_id, driver)
-                handle_channel_directory_command(sender_id, driver)
-        elif choice.lower() == 'p':
-            send_message("Name your channel for the directory:", sender_id, driver)
-            update_user_state(sender_id, {'command': 'CHANNEL_DIRECTORY', 'step': 3})
-
-    elif step == 2:
-        try:
-            channel_index = int(message)
-            channels = get_channels()
-            if 0 <= channel_index < len(channels):
-                channel_name, channel_url = channels[channel_index]
-                send_message(f"Channel Name: {channel_name}\nChannel URL:\n{channel_url}", sender_id, driver)
-            else:
-                send_message("Invalid selection. Please choose a channel from the list.", sender_id, driver)
-        except ValueError:
-            send_message("Please enter a valid channel number.", sender_id, driver)
-            
-        handle_channel_directory_command(sender_id, driver)
-
-    elif step == 3:
-        channel_name = message
-        send_message("Send a message with your channel URL or PSK:", sender_id, driver)
-        update_user_state(sender_id, {'command': 'CHANNEL_DIRECTORY', 'step': 4, 'channel_name': channel_name})
-
-    elif step == 4:
-        channel_url = message
-        channel_name = state['channel_name']
-        bbs_nodes = getattr(driver, 'bbs_nodes', [])
-        if add_channel(channel_name, channel_url, bbs_nodes, driver):
-            send_message(f"Your channel '{channel_name}' has been added to the directory.", sender_id, driver)
-        else:
-            send_message("Your channel couldn't be saved. Please try again later.", sender_id, driver)
-        handle_channel_directory_command(sender_id, driver)
+    channel_directory_steps[step](sender_id, message, state, driver)
 
 
 def handle_send_mail_command(sender_id, message, driver, bbs_nodes):
