@@ -50,6 +50,44 @@ def test_mail_draft_survives_a_failed_save(bbs, broken):
     assert [row[1:3] for row in bbs.mesh.get_mail(RECIPIENT_ID)] == [("SNDR", "hello")]
 
 
+REPLY_STEPS = pytest.mark.parametrize(
+    "steps", [("CM", "1"), ("b", "m", "r", "1")], ids=["check-mail", "mail-menu"]
+)
+
+
+@REPLY_STEPS
+def test_reply_draft_survives_a_failed_save(bbs, monkeypatch, steps):
+    bbs(SENDER_NUM, "SM,,RCPT,,hello,,text")
+    for step in (*steps, "r", "answer"):
+        bbs(RECIPIENT_NUM, step)
+    with monkeypatch.context() as patch:
+        patch.setattr(bbs.mesh, "get_db_connection", lambda: None)
+        assert bbs(RECIPIENT_NUM, "END") == [
+            (RECIPIENT_ID, "Your mail couldn't be saved. Send END to try again.")
+        ]
+
+    bbs(RECIPIENT_NUM, "END")
+
+    assert [row[1:3] for row in bbs.mesh.get_mail(SENDER_ID)] == [("RCPT", "Re: hello")]
+
+
+@REPLY_STEPS
+def test_reply_can_be_started_again_after_a_failed_lookup(bbs, monkeypatch, steps):
+    bbs(SENDER_NUM, "SM,,RCPT,,hello,,text")
+    for step in steps:
+        bbs(RECIPIENT_NUM, step)
+    with monkeypatch.context() as patch:
+        patch.setattr(bbs.mesh, "get_db_connection", lambda: None)
+        assert bbs(RECIPIENT_NUM, "r") == [
+            (RECIPIENT_ID, "The sender couldn't be looked up. Send R to try again, or K to keep the message.")
+        ]
+
+    for step in ("r", "answer", "END"):
+        bbs(RECIPIENT_NUM, step)
+
+    assert len(bbs.mesh.get_mail(SENDER_ID)) == 1
+
+
 def test_bulletin_draft_survives_a_failed_save(bbs, broken):
     for step in ("b", "b", "g", "p", "hello", "text"):
         bbs(SENDER_NUM, step)

@@ -326,8 +326,7 @@ def _ask_mail_subject(sender_id, recipient_id, driver):
 def _keep_delete_or_reply(sender_id, message, state, driver, bbs_nodes):
     choice = parse_choice(message)
     if choice == "r":
-        send_message(f"Send your reply to {state['sender']} now, followed by a message with END", sender_id, driver)
-        update_user_state(sender_id, {'command': 'MAIL', 'step': 7, 'reply_to_mail_id': state['mail_id'], 'subject': f"Re: {state['subject']}", 'content': ''})
+        _start_reply(sender_id, state, driver)
         return
 
     if choice != "d":
@@ -337,6 +336,16 @@ def _keep_delete_or_reply(sender_id, message, state, driver, bbs_nodes):
     else:
         send_message("The message couldn't be deleted.", sender_id, driver)
     update_user_state(sender_id, None)
+
+
+def _start_reply(sender_id, state, driver):
+    # Look up the recipient before there is a draft to lose.
+    recipient_id = get_sender_id_by_mail_id(state['mail_id'])
+    if recipient_id is None:
+        send_message("The sender couldn't be looked up. Send R to try again, or K to keep the message.", sender_id, driver)
+        return
+    send_message(f"Send your reply to {state['sender']} now, followed by a message with END", sender_id, driver)
+    update_user_state(sender_id, {'command': 'MAIL', 'step': 7, 'recipient_id': recipient_id, 'subject': f"Re: {state['subject']}", 'content': ''})
 
 
 def _set_mail_subject(sender_id, message, state, driver, bbs_nodes):
@@ -365,16 +374,7 @@ def _add_mail_text(sender_id, message, state, driver, bbs_nodes):
 
 
 def _send_mail_draft(sender_id, state, driver, bbs_nodes):
-    if 'reply_to_mail_id' in state:
-        recipient_id = get_sender_id_by_mail_id(state['reply_to_mail_id'])  # Get the sender ID from the mail ID
-    else:
-        recipient_id = state.get('recipient_id')
-
-    if recipient_id is None:
-        send_message("Error: Recipient not found. Message cancelled.", sender_id, driver)
-        update_user_state(sender_id, None)
-        return
-
+    recipient_id = state['recipient_id']
     recipient_name = get_node_name(recipient_id, driver)
     sender_node_id = get_sender_id(sender_id, driver)
     sender_short_name = get_sender_short_name(sender_id, driver)
@@ -587,9 +587,7 @@ def handle_delete_mail_confirmation(sender_id, message, state, driver, bbs_nodes
                 send_message("The message couldn't be deleted.", sender_id, driver)
             update_user_state(sender_id, None)
         elif choice == 'r':
-            sender = state['sender']
-            send_message(f"Send your reply to {sender} now, followed by a message with END", sender_id, driver)
-            update_user_state(sender_id, {'command': 'MAIL', 'step': 7, 'reply_to_mail_id': state['mail_id'], 'subject': f"Re: {state['subject']}", 'content': ''})
+            _start_reply(sender_id, state, driver)
         else:
             send_message("The message has been kept in your inbox.✉️", sender_id, driver)
             update_user_state(sender_id, None)
