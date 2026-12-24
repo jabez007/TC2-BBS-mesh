@@ -1,4 +1,5 @@
 import logging
+import sqlite3
 import uuid
 from datetime import datetime
 
@@ -15,6 +16,25 @@ from utils import (
 
 from database_core import get_db_connection
 
+def _insert(sql, values):
+    """
+    Runs one INSERT and commits it.
+
+    Returns:
+        bool: Whether it added a row, or None if the row could not be saved.
+    """
+    conn = get_db_connection()
+    if not conn:
+        logger.error("Database connection unavailable, nothing saved")
+        return None
+    try:
+        with conn:  # commits, or rolls back on an error
+            return conn.execute(sql, values).rowcount > 0
+    except sqlite3.Error:
+        logger.exception("Could not save to the database")
+        return None
+
+
 def add_channel(name, url, bbs_nodes=None, driver=None):
     """
     Registers a new mesh channel in the database and optionally syncs it with peers.
@@ -26,20 +46,15 @@ def add_channel(name, url, bbs_nodes=None, driver=None):
         driver (BaseRadioDriver, optional): The radio driver instance for sync.
 
     Returns:
-        bool: True if added successfully, False if database connection failed.
+        bool: True if the directory has the channel, False if it could not be saved.
     """
-    conn = get_db_connection()
-    if not conn:
-        logger.error("Database connection unavailable in add_channel")
+    # Only a new entry is synced. This prevents loops and redundant bandwidth
+    # usage during mesh syncs.
+    is_new = _insert(
+        "INSERT INTO mesh_channels (name, url) VALUES (?, ?) ON CONFLICT DO NOTHING",
+        (name, url))
+    if is_new is None:
         return False
-    
-    c = conn.cursor()
-    c.execute("INSERT OR IGNORE INTO mesh_channels (name, url) VALUES (?, ?)", (name, url))
-    
-    # rowcount > 0 ensures we only trigger sync if this is a fresh entry, 
-    # preventing loops and redundant bandwidth usage during mesh syncs.
-    is_new = c.rowcount > 0
-    conn.commit()
 
     if is_new and bbs_nodes and driver:
         send_channel_to_bbs_nodes(name, url, bbs_nodes, driver)
@@ -79,12 +94,6 @@ def add_bulletin(board, sender_short_name, subject, content, bbs_nodes, driver, 
     Returns:
         str: The unique_id of the bulletin, or None on failure.
     """
-    conn = get_db_connection()
-    if not conn:
-        logger.error("Database connection unavailable in add_bulletin")
-        return None
-    
-    c = conn.cursor()
     date = datetime.now().strftime('%Y-%m-%d %H:%M')
     
     # We use stable UUIDs to ensure that bulletins can be deduplicated across 
@@ -92,14 +101,14 @@ def add_bulletin(board, sender_short_name, subject, content, bbs_nodes, driver, 
     if not unique_id:
         unique_id = str(uuid.uuid4())
         
-    c.execute(
-        "INSERT OR IGNORE INTO mesh_bulletins (board, sender_short_name, date, subject, content, unique_id) VALUES (?, ?, ?, ?, ?, ?)",
-        (board, sender_short_name, date, subject, content, unique_id))
-    
-    # rowcount > 0 indicates this is the FIRST time this node has seen this bulletin.
+    # is_new indicates this is the FIRST time this node has seen this bulletin.
     # This prevents notification loops and redundant sync messages in a mesh.
-    is_new = c.rowcount > 0
-    conn.commit()
+    is_new = _insert(
+        "INSERT INTO mesh_bulletins (board, sender_short_name, date, subject, content, unique_id) "
+        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+        (board, sender_short_name, date, subject, content, unique_id))
+    if is_new is None:
+        return None
 
     if is_new and bbs_nodes and driver:
         send_bulletin_to_bbs_nodes(board, sender_short_name, subject, content, unique_id, bbs_nodes, driver)
@@ -206,23 +215,19 @@ def add_mail(sender_id, sender_short_name, recipient_id, subject, content, bbs_n
     Returns:
         str: The unique_id of the mail, or None on failure.
     """
-    conn = get_db_connection()
-    if not conn:
-        logger.error("Database connection unavailable in add_mail")
-        return None
-    
-    c = conn.cursor()
     date = datetime.now().strftime('%Y-%m-%d %H:%M')
     if not unique_id:
         unique_id = str(uuid.uuid4())
-    c.execute("INSERT OR IGNORE INTO mesh_mail (sender, sender_short_name, recipient, date, subject, content, unique_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
-              (sender_id, sender_short_name, recipient_id, date, subject, content, unique_id))
-    
+
     # Only propagate via sync if this is a fresh entry. This prevents 
     # redundant sync loops and bandwidth exhaustion in a multi-node mesh.
-    is_new = c.rowcount > 0
-    conn.commit()
-    
+    is_new = _insert(
+        "INSERT INTO mesh_mail (sender, sender_short_name, recipient, date, subject, content, unique_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+        (sender_id, sender_short_name, recipient_id, date, subject, content, unique_id))
+    if is_new is None:
+        return None
+
     if is_new and bbs_nodes and driver:
         send_mail_to_bbs_nodes(sender_id, sender_short_name, recipient_id, subject, content, unique_id, bbs_nodes, driver)
     return unique_id

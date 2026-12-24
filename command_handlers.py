@@ -254,7 +254,9 @@ def handle_bb_steps(sender_id, message, step, state, driver, bbs_nodes):
             subject = state['subject']
             content = state['content']
             sender_short_name = get_sender_short_name(sender_id, driver)
-            _unique_id = add_bulletin(board, sender_short_name, subject, content, bbs_nodes, driver)
+            if not add_bulletin(board, sender_short_name, subject, content, bbs_nodes, driver):
+                send_message("Your bulletin couldn't be saved. Send END to try again.", sender_id, driver)
+                return
             send_message(f"Your bulletin '{subject}' has been posted to {board}.\n(╯°□°)╯📄📌[{board}]", sender_id, driver)
             handle_bb_steps(sender_id, 'e', 1, state, driver, bbs_nodes)
         else:
@@ -326,8 +328,10 @@ def handle_mail_steps(sender_id, message, step, state, driver, bbs_nodes):
         if message.lower() == "d":
             _unique_id = state['unique_id']
             sender_node_id = get_sender_id(sender_id, driver)
-            delete_mail(state['unique_id'], sender_node_id, bbs_nodes, driver)
-            send_message("The message has been deleted 🗑️", sender_id, driver)
+            if delete_mail(_unique_id, sender_node_id, bbs_nodes, driver):
+                send_message("The message has been deleted 🗑️", sender_id, driver)
+            else:
+                send_message("The message couldn't be deleted.", sender_id, driver)
             update_user_state(sender_id, None)
         elif message.lower() == "r":
             sender = state['sender']
@@ -375,7 +379,9 @@ def handle_mail_steps(sender_id, message, step, state, driver, bbs_nodes):
 
             sender_node_id = get_sender_id(sender_id, driver)
             sender_short_name = get_sender_short_name(sender_id, driver)
-            _unique_id = add_mail(sender_node_id, sender_short_name, recipient_id, subject, content, bbs_nodes, driver)
+            if not add_mail(sender_node_id, sender_short_name, recipient_id, subject, content, bbs_nodes, driver):
+                send_message("Your mail couldn't be saved. Send END to try again.", sender_id, driver)
+                return
             send_message(f"Mail has been posted to the mailbox of {recipient_name}.\n(╯°□°)╯📨📬", sender_id, driver)
 
             notification_message = f"You have a new mail message from {sender_short_name}. Check your mailbox by responding to this message with CM."
@@ -461,8 +467,10 @@ def handle_channel_directory_steps(sender_id, message, step, state, driver):
         channel_url = message
         channel_name = state['channel_name']
         bbs_nodes = getattr(driver, 'bbs_nodes', [])
-        add_channel(channel_name, channel_url, bbs_nodes, driver)
-        send_message(f"Your channel '{channel_name}' has been added to the directory.", sender_id, driver)
+        if add_channel(channel_name, channel_url, bbs_nodes, driver):
+            send_message(f"Your channel '{channel_name}' has been added to the directory.", sender_id, driver)
+        else:
+            send_message("Your channel couldn't be saved. Please try again later.", sender_id, driver)
         handle_channel_directory_command(sender_id, driver)
 
 
@@ -487,8 +495,10 @@ def handle_send_mail_command(sender_id, message, driver, bbs_nodes):
         recipient_name = get_node_name(recipient_id, driver)
         sender_short_name = get_sender_short_name(sender_id, driver)
 
-        _unique_id = add_mail(get_sender_id(sender_id, driver), sender_short_name, recipient_id, subject,
-                             content, bbs_nodes, driver)
+        if not add_mail(get_sender_id(sender_id, driver), sender_short_name, recipient_id, subject,
+                        content, bbs_nodes, driver):
+            send_message("Your mail couldn't be saved. Please try again later.", sender_id, driver)
+            return
         send_message(f"Mail has been sent to {recipient_name}.", sender_id, driver)
 
         notification_message = f"You have a new mail message from {sender_short_name}. Check your mailbox by responding to this message with CM."
@@ -558,8 +568,10 @@ def handle_delete_mail_confirmation(sender_id, message, state, driver, bbs_nodes
         if choice == 'd':
             _unique_id = state['unique_id']
             sender_node_id = get_sender_id(sender_id, driver)
-            delete_mail(_unique_id, sender_node_id, bbs_nodes, driver)
-            send_message("The message has been deleted 🗑️", sender_id, driver)
+            if delete_mail(_unique_id, sender_node_id, bbs_nodes, driver):
+                send_message("The message has been deleted 🗑️", sender_id, driver)
+            else:
+                send_message("The message couldn't be deleted.", sender_id, driver)
             update_user_state(sender_id, None)
         elif choice == 'r':
             sender = state['sender']
@@ -593,7 +605,9 @@ def handle_post_bulletin_command(sender_id, message, driver, bbs_nodes):
 
         sender_short_name = get_sender_short_name(sender_id, driver)
 
-        _unique_id = add_bulletin(board_name, sender_short_name, subject, content, bbs_nodes, driver)
+        if not add_bulletin(board_name, sender_short_name, subject, content, bbs_nodes, driver):
+            send_message("Your bulletin couldn't be saved. Please try again later.", sender_id, driver)
+            return
         send_message(f"Your bulletin '{subject}' has been posted to {board_name}.", sender_id, driver)
 
 
@@ -678,7 +692,9 @@ def handle_post_channel_command(sender_id, message, driver):
 
         _, channel_name, channel_url = parts
         bbs_nodes = getattr(driver, 'bbs_nodes', [])
-        add_channel(channel_name, channel_url, bbs_nodes, driver)
+        if not add_channel(channel_name, channel_url, bbs_nodes, driver):
+            send_message("Your channel couldn't be saved. Please try again later.", sender_id, driver)
+            return
         send_message(f"Channel '{channel_name}' has been added to the directory.", sender_id, driver)
 
     except Exception:
