@@ -22,9 +22,9 @@ MENU_CONFIG = (
 )
 
 
-def write_config(path, extra=""):
+def write_config(path, extra="", interface=""):
     path.write_text(
-        "[interface]\ndriver = meshcore_stub\n\n" + MENU_CONFIG + "\n" + extra,
+        "[interface]\ndriver = meshcore_stub\n" + interface + "\n" + MENU_CONFIG + "\n" + extra,
         encoding="utf-8",
     )
 
@@ -94,11 +94,12 @@ def test_heartbeat_interval_below_one_second_falls_back_to_the_default(
     assert app.heartbeat_interval == 10
 
 
-def start_server(tmp_path, db_path=None):
+def start_server(tmp_path, db_path=None, interface=""):
     db_path = db_path or tmp_path / "bbs.db"
     write_config(
         tmp_path / "config.ini",
         f"[database]\ndb_path = {db_path}\n\n[healthcheck]\nheartbeat_interval = 1\n",
+        interface,
     )
     env = dict(os.environ, BBS_HEARTBEAT_PATH=str(tmp_path / "bbs_heartbeat"))
     return subprocess.Popen(

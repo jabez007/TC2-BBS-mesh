@@ -125,7 +125,6 @@ Multi-Mode BBS Engine
 
         self.heartbeat_interval = self.config.get('heartbeat_interval', 10)
         if self.heartbeat_interval <= 0:
-            # The healthcheck applies the same fallback, so both expect the same cadence.
             logger.warning(f"Ignoring heartbeat_interval = {self.heartbeat_interval}; it must be positive. Using 10.")
             self.heartbeat_interval = 10
 
@@ -148,6 +147,9 @@ Multi-Mode BBS Engine
         self.heartbeat_path = os.environ.get(
             "BBS_HEARTBEAT_PATH", os.path.join(runtime_dir, "bbs_heartbeat")
         )
+        # Replaces a file left by a killed server. After a reboot the monotonic
+        # clock restarts, so an old expiry could be hours in the future.
+        self._write_heartbeat("STARTING")
 
         logger.info(
             f"BBS Starting. Watchdog: {self.watchdog_timeout}s, Keepalive: {self.keepalive_interval}s, Heartbeat: {self.heartbeat_interval}s"
@@ -170,23 +172,20 @@ Multi-Mode BBS Engine
         except (ValueError, TypeError):
             return default
 
-    def _write_heartbeat(self, status, reader_alive=True, track_rx=True):
+    def _write_heartbeat(self, status):
         """
-        Atomically writes extended health metrics to the heartbeat file.
+        Atomically writes the status and when it expires, for docker/healthcheck.py.
         Uses a temp-and-move strategy to ensure external monitors never see partial writes.
 
         Args:
-            status (str): Current application status (e.g., 'CONNECTED').
-            reader_alive (bool): Whether the underlying radio reader is functional.
-            track_rx (bool): False for drivers with no radio transport. The
-                last-RX field is then written as '-' so the healthcheck skips
-                its no-traffic check.
+            status (str): 'CONNECTED' while a radio session is up. Anything
+                else is unhealthy.
         """
-        now = time.time()
-        with self.last_rx_lock:
-            last_rx = self.last_rx_time if track_rx else "-"
-
-        content = f"{now}|{status}|{reader_alive}|{last_rx}"
+        # A server that misses two updates counts as hung. The minute allows for
+        # a slow cycle. The clock is monotonic because a Pi has no battery-backed
+        # clock, so its wall clock jumps when it syncs after boot.
+        expires_at = time.monotonic() + max(60, 2 * self.heartbeat_interval)
+        content = f"{expires_at}|{status}"
         dir_name = os.path.dirname(self.heartbeat_path)
         base_name = os.path.basename(self.heartbeat_path)
 
@@ -226,7 +225,7 @@ Multi-Mode BBS Engine
             now = time.time()
 
             if not transport_watchdog_enabled:
-                self._write_heartbeat("CONNECTED", reader_alive=True, track_rx=False)
+                self._write_heartbeat("CONNECTED")
                 time.sleep(self.heartbeat_interval)
                 continue
 
@@ -279,7 +278,7 @@ Multi-Mode BBS Engine
                 except Exception as e:
                     logger.warning(f"Keepalive failed: {e}")
 
-            self._write_heartbeat("CONNECTED", reader_alive=is_conn)
+            self._write_heartbeat("CONNECTED")
             time.sleep(self.heartbeat_interval)
 
     def _session_cleanup(self):
@@ -303,7 +302,7 @@ Multi-Mode BBS Engine
                 logger.exception("Error closing driver")
             self.driver = None
 
-        self._write_heartbeat("DISCONNECTED", reader_alive=False)
+        self._write_heartbeat("DISCONNECTED")
 
     def shutdown(self):
         """

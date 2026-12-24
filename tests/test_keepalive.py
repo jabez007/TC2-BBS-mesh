@@ -17,6 +17,8 @@ from meshtastic.protobuf import mesh_pb2
 import database_core
 from radio_drivers import MeshtasticDriver
 
+healthcheck = importlib.import_module("docker.healthcheck")
+
 HOUR = 3600
 
 
@@ -56,6 +58,7 @@ def quiet_mesh(monkeypatch, tmp_path):
     clock = SimpleNamespace(now=1_000_000.0)
     start = clock.now
     monkeypatch.setattr("time.time", lambda: clock.now)
+    monkeypatch.setattr("time.monotonic", lambda: clock.now)
 
     radio = QuietRadio()
     app = server.BBSApp()
@@ -66,6 +69,8 @@ def quiet_mesh(monkeypatch, tmp_path):
 
     def sleep(seconds):
         clock.now += seconds
+        # The heartbeat has to stay valid until the loop writes the next one.
+        assert healthcheck.check_heartbeat(app.heartbeat_path) == (True, "CONNECTED")
         if clock.now - start >= HOUR:
             app.running = False
 
