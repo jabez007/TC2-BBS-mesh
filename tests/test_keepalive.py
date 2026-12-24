@@ -70,7 +70,10 @@ def quiet_mesh(monkeypatch, tmp_path):
     def sleep(seconds):
         clock.now += seconds
         # The heartbeat has to stay valid until the loop writes the next one.
-        assert healthcheck.check_heartbeat(app.heartbeat_path) == (True, "CONNECTED")
+        healthy, reason = healthcheck.check_heartbeat(app.heartbeat_path)
+        if not healthy:
+            # Not an assert: the loop catches Exception, which would hide it.
+            pytest.fail(f"unhealthy after {clock.now - start:.0f}s: {reason}")
         if clock.now - start >= HOUR:
             app.running = False
 
@@ -107,6 +110,15 @@ def test_radio_that_stops_answering_is_dropped(quiet_mesh):
     radio.on_reply = lambda: None
 
     # The default watchdog is 300 seconds, checked every 10.
+    assert run() == pytest.approx(300, abs=20)
+
+
+def test_radio_with_a_full_transmit_queue_is_dropped(quiet_mesh):
+    # Sending a keepalive would wait for space, and the watchdog would never run.
+    _app, radio, run = quiet_mesh
+    radio.on_reply = lambda: None
+    radio.queueStatus = mesh_pb2.QueueStatus(free=0, maxlen=16)
+
     assert run() == pytest.approx(300, abs=20)
 
 

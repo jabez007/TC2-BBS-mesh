@@ -2,6 +2,9 @@ import threading
 import time
 import unittest
 
+from meshtastic.mesh_interface import MeshInterface
+from meshtastic.protobuf import mesh_pb2
+
 from radio_drivers import DriverClosedError, MeshtasticDriver
 
 
@@ -21,6 +24,8 @@ class BlockingInterface:
         self.allow_send_to_finish = threading.Event()
         self.closed = threading.Event()
         self.close_calls = 0
+        self.queueStatus = None
+        self.queue = {}
 
     def sendText(self, text, destinationId, wantAck, wantResponse):
         self.started_send.set()
@@ -78,6 +83,30 @@ class MeshtasticDriverLifecycleTests(unittest.TestCase):
     def _driver_is_closing(driver):
         with driver._lifecycle:
             return driver._closing
+
+
+def test_close_releases_a_sender_waiting_for_the_radio():
+    # meshtastic's own interface, because its queue is what waits without a limit.
+    stopped_radio = MeshInterface()
+    stopped_radio.myInfo = mesh_pb2.MyNodeInfo(my_node_num=123)
+    stopped_radio.nodesByNum = {}
+    stopped_radio.isConnected.set()
+    stopped_radio._sendToRadioImpl = lambda _to_radio: None
+    stopped_radio.queueStatus = mesh_pb2.QueueStatus(free=0, maxlen=16)
+    driver = MeshtasticDriver(stopped_radio)
+    sender = threading.Thread(target=driver.send_text, args=("hello", 456), daemon=True)
+    sender.start()
+    deadline = time.monotonic() + 2
+    while not stopped_radio.queue and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert stopped_radio.queue, "the message never reached the library's queue"
+
+    closer = threading.Thread(target=driver.close, daemon=True)
+    closer.start()
+    closer.join(timeout=5)
+    assert not closer.is_alive(), "close() is still waiting"
+    sender.join(timeout=5)
+    assert not sender.is_alive(), "the sender is still waiting"
 
 
 if __name__ == "__main__":

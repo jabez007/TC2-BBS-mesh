@@ -99,7 +99,8 @@ class BaseRadioDriver(abc.ABC):
         Asks the local radio for a reply, without waiting for it.
 
         The reply arrives as an ordinary received packet, which shows the radio
-        is still answering. Must not transmit over the air or block.
+        is still answering. Must not transmit over the air or block, and
+        raises when sending would block.
         """
         raise NotImplementedError
 
@@ -208,12 +209,31 @@ class MeshtasticDriver(BaseRadioDriver):
         # Not interface.getNode(): it waits up to 15 minutes for an answer and
         # then calls sys.exit(), which stops the whole BBS.
         with self._driver_call() as interface:
+            if self._transmit_queue_full():
+                raise RuntimeError("the radio's transmit queue is full")
             interface.sendData(
                 admin_pb2.AdminMessage(get_device_metadata_request=True),
                 destinationId=interface.myInfo.my_node_num,
                 portNum=portnums_pb2.PortNum.ADMIN_APP,
                 wantResponse=True,
             )
+
+    def _transmit_queue_full(self):
+        """
+        Whether sending would wait for the radio.
+
+        The library waits without a limit for space in the radio's transmit
+        queue, and a radio that stopped never frees any.
+        """
+        status = self.interface.queueStatus
+        return status is not None and status.free <= 0
+
+    def _drop_unsent_messages(self):
+        """Releases anything waiting for the radio's queue, including the library's own close()."""
+        if self._transmit_queue_full():
+            logger.warning("The radio's transmit queue is full. Dropping unsent messages to close.")
+            self.interface.queue.clear()
+            self.interface.queueStatus = None  # the library then assumes there is space
 
     def close(self):
         with self._lifecycle:
@@ -227,8 +247,10 @@ class MeshtasticDriver(BaseRadioDriver):
 
             self._closing = True
             while self._active_calls > 0:
-                self._lifecycle.wait()
+                self._drop_unsent_messages()
+                self._lifecycle.wait(timeout=0.5)
 
+        self._drop_unsent_messages()
         try:
             return self.interface.close()
         finally:
