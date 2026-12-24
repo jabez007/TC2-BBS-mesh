@@ -11,20 +11,26 @@ import database_core
 
 
 @pytest.fixture
-def js8call(bbs, monkeypatch):
-    """Sends chunks to a connected client, hangs up, and returns the client."""
+def reading(bbs, monkeypatch):
+    """A semaphore released each time the client goes to read more data."""
     import js8call_integration
 
-    reading = threading.Semaphore(0)
+    semaphore = threading.Semaphore(0)
 
     class ReportingSocket(socket.socket):
-        """Reports each time the client is ready for more data."""
-
         def recv(self, size):
-            reading.release()
+            semaphore.release()
             return super().recv(size)
 
     monkeypatch.setattr(js8call_integration, "socket", ReportingSocket)
+    return semaphore
+
+
+@pytest.fixture
+def js8call(bbs, reading):
+    """Sends chunks to a connected client, hangs up, and returns the client."""
+    import js8call_integration
+
     listener = socket.create_server(("127.0.0.1", 0))
     listener.settimeout(5)
     received = []
@@ -132,7 +138,7 @@ def test_client_is_disconnected_when_js8call_is_not_running(bbs):
     assert client.sock is None
 
 
-def test_close_ends_a_waiting_connection(bbs):
+def test_close_ends_a_waiting_connection(bbs, reading):
     import js8call_integration
 
     client = js8call_integration.JS8CallClient(bbs.driver)
@@ -143,9 +149,10 @@ def test_close_ends_a_waiting_connection(bbs):
         reader.start()
         conn, _ = listener.accept()
         with conn:
-            conn.recv(65500)
+            assert reading.acquire(timeout=5), "the client never started reading"
             client.close()
             reader.join(timeout=5)
+            # Checked before JS8Call's end closes, which would end it too.
+            assert not reader.is_alive()
 
-    assert not reader.is_alive()
     assert client.connected is False
