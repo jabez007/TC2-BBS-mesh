@@ -138,8 +138,8 @@ def test_radio_with_a_full_transmit_queue_is_dropped(quiet_mesh):
     assert run() == pytest.approx(300, abs=20)
 
 
-@pytest.mark.parametrize("setting", ["low_power = True", "keepalive_interval = 300"])
-def test_long_keepalive_interval_keeps_the_session(quiet_mesh, monkeypatch, tmp_path, setting):
+@pytest.mark.parametrize("setting", ["low_power = True", "keepalive_interval = 300", "heartbeat_interval = 600"])
+def test_long_intervals_keep_the_session(quiet_mesh, monkeypatch, tmp_path, setting):
     app, radio, run = quiet_mesh
     config_file = tmp_path / "bbs.ini"
     config_file.write_text(

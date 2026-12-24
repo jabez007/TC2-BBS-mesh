@@ -141,6 +141,13 @@ Multi-Mode BBS Engine
             logger.warning(f"Raising the watchdog timeout from {self.watchdog_timeout}s to {min_watchdog}s, twice the keepalive interval.")
             self.watchdog_timeout = min_watchdog
 
+        # The monitoring loop sleeps for the heartbeat interval, so it has to
+        # wake often enough to send that keepalive and see the reply in time.
+        max_heartbeat = max(1, self.keepalive_interval // 2)
+        if self.heartbeat_interval > max_heartbeat:
+            logger.warning(f"Lowering the heartbeat interval from {self.heartbeat_interval}s to {max_heartbeat}s, half the keepalive interval.")
+            self.heartbeat_interval = max_heartbeat
+
         # Heartbeat Setup
         runtime_dir = os.path.join(os.getcwd(), "run")
         os.makedirs(runtime_dir, exist_ok=True)
