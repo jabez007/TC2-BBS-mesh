@@ -177,14 +177,18 @@ class JS8CallClient:
             )  # Use sendall for guaranteed delivery
         except OSError:
             self.logger.exception("Failed to send message to JS8Call")
-            # Force unblock recv thread
+            self._close_socket()
+            self._set_connected(False)
+
+    def _close_socket(self):
+        """Closes the socket, which also ends a recv() waiting in another thread."""
+        if self.sock:
             try:
                 self.sock.shutdown(SHUT_RDWR)
                 self.sock.close()
             except (OSError, AttributeError):
                 pass
             self.sock = None
-            self._set_connected(False)
 
     def connect(self, lock=None):
         if not self.server[0] or not self.server[1]:
@@ -203,58 +207,7 @@ class JS8CallClient:
             self._set_connected(True, lock)
             self.send("STATION.GET_STATUS")
 
-            while self.connected:
-                try:
-                    data = self.sock.recv(65500)
-                    if not data:
-                        self.logger.info("JS8Call connection closed by peer.")
-                        break  # Connection closed (EOF)
-
-                    # Incremental UTF-8 decoding to handle split characters
-                    try:
-                        content = self.decoder.decode(data, final=False)
-                    except UnicodeDecodeError:
-                        self.logger.warning(
-                            "Malformed UTF-8 bytes received from JS8Call, skipping chunk"
-                        )
-                        continue
-
-                    # Safety cap on recv_buffer to prevent memory exhaustion
-                    if (
-                        len(self.recv_buffer) + len(content.encode("utf-8"))
-                        > MAX_RECV_BUFFER
-                    ):
-                        self.logger.warning(
-                            "JS8Call recv_buffer exceeded cap, clearing buffer"
-                        )
-                        self.recv_buffer.clear()
-                        if len(content.encode("utf-8")) > MAX_RECV_BUFFER:
-                            continue
-
-                    self.recv_buffer.extend(content.encode("utf-8"))
-
-                    # Process lines from buffer
-                    while b"\n" in self.recv_buffer:
-                        line_bytes, remaining = self.recv_buffer.split(b"\n", 1)
-                        self.recv_buffer = bytearray(remaining)
-
-                        line = line_bytes.decode("utf-8", errors="replace").strip()
-                        if not line:
-                            continue
-                        try:
-                            message = json.loads(line)
-                            if message:
-                                self.process(message)
-                        except json.JSONDecodeError as e:
-                            self.logger.warning(
-                                f"Invalid JSON content received: {line}. Error: {e}"
-                            )
-                            continue
-
-                except OSError:
-                    if self.connected:  # Only log if we didn't expect the closure
-                        self.logger.exception("Socket error during recv")
-                    break
+            self._receive_messages()
         except ConnectionRefusedError:
             self.logger.exception(f"Connection to JS8Call server {self.server} refused")
         except Exception:
@@ -267,23 +220,62 @@ class JS8CallClient:
             except UnicodeDecodeError:
                 pass
 
-            if self.sock:
-                try:
-                    self.sock.shutdown(SHUT_RDWR)
-                    self.sock.close()
-                except (OSError, AttributeError):
-                    pass
-                self.sock = None
+            self._close_socket()
+
+    def _receive_messages(self):
+        """Processes messages until either side closes the connection."""
+        while self.connected:
+            try:
+                data = self.sock.recv(65500)
+                if not data:
+                    self.logger.info("JS8Call connection closed by peer.")
+                    return
+                self._buffer(data)
+                self._process_buffered_lines()
+            except OSError:
+                if self.connected:  # Only log if we didn't expect the closure
+                    self.logger.exception("Socket error during recv")
+                return
+
+    def _buffer(self, data):
+        """Adds received bytes to recv_buffer, which holds only valid UTF-8."""
+        try:
+            # Incremental UTF-8 decoding to handle split characters
+            content = self.decoder.decode(data, final=False).encode("utf-8")
+        except UnicodeDecodeError:
+            self.logger.warning(
+                "Malformed UTF-8 bytes received from JS8Call, skipping chunk"
+            )
+            return
+
+        # Safety cap on recv_buffer to prevent memory exhaustion
+        if len(self.recv_buffer) + len(content) > MAX_RECV_BUFFER:
+            self.logger.warning("JS8Call recv_buffer exceeded cap, clearing buffer")
+            self.recv_buffer.clear()
+            if len(content) > MAX_RECV_BUFFER:
+                return
+
+        self.recv_buffer.extend(content)
+
+    def _process_buffered_lines(self):
+        """Processes each complete line, and keeps the start of an unfinished one."""
+        while b"\n" in self.recv_buffer:
+            line_bytes, remaining = self.recv_buffer.split(b"\n", 1)
+            self.recv_buffer = bytearray(remaining)
+
+            line = line_bytes.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+            try:
+                message = json.loads(line)
+                if message:
+                    self.process(message)
+            except json.JSONDecodeError as e:
+                self.logger.warning(f"Invalid JSON content received: {line}. Error: {e}")
 
     def close(self, lock=None):
         self._set_connected(False, lock)
-        if self.sock:
-            try:
-                self.sock.shutdown(SHUT_RDWR)
-                self.sock.close()
-            except (OSError, AttributeError):
-                pass
-            self.sock = None
+        self._close_socket()
 
 
 def handle_js8call_command(sender_id, driver):
