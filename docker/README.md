@@ -58,6 +58,8 @@ Or build and start it with the bundled Compose file, which sets the same context
 docker compose -f docker/docker-compose.yaml up -d --build
 ```
 
+Compose resolves `./config` from the folder that holds the Compose file. With the bundled file, your configuration and database are in `docker/config`, so use that wherever this page says `./config`.
+
 ### First Run
 When you first run the container, it will automatically detect if your `./config` directory is empty. It will initialize it with:
 - `config.ini`: The main configuration file (copied from `example_config.ini`).
