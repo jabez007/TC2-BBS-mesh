@@ -14,8 +14,8 @@ from mesh_integration import (
     add_channel, get_channels, get_sender_id_by_mail_id
 )
 from utils import (
-    get_node_id_from_num, get_node_info,
-    get_node_short_name, send_message,
+    get_node_info, get_sender_id,
+    get_sender_short_name, send_message,
     update_user_state
 )
 
@@ -67,11 +67,11 @@ def handle_help_command(sender_id, driver, menu_name=None):
             logger.warning(f"Unknown menu requested: {menu_name}")
             response = "Invalid menu selection. Returning to main menu."
             update_user_state(sender_id, {'command': 'MAIN_MENU', 'step': 1})
-            mail = get_mail(get_node_id_from_num(sender_id, driver))
+            mail = get_mail(get_sender_id(sender_id, driver))
             response += "\n" + build_menu(main_menu_items, f"💾TC² BBS💾 (✉️:{len(mail)})")
     else:
         update_user_state(sender_id, {'command': 'MAIN_MENU', 'step': 1})  # Reset to main menu state
-        mail = get_mail(get_node_id_from_num(sender_id, driver))
+        mail = get_mail(get_sender_id(sender_id, driver))
         response = build_menu(main_menu_items, f"💾TC² BBS💾 (✉️:{len(mail)})")
     send_message(response, sender_id, driver)
 
@@ -218,7 +218,7 @@ def handle_bb_steps(sender_id, message, step, state, driver, bbs_nodes):
                 handle_bb_steps(sender_id, 'e', 1, state, driver, bbs_nodes)
         elif message.lower() == 'p':
             if board_name.lower() == 'urgent':
-                node_id = get_node_id_from_num(sender_id, driver)
+                node_id = get_sender_id(sender_id, driver)
                 allowed_nodes = getattr(driver, 'allowed_nodes', [])
                 logger.debug(f"Checking permissions for node_id: {node_id} against {len(allowed_nodes) if allowed_nodes else 0} allowed nodes")
                 if allowed_nodes and node_id not in allowed_nodes:
@@ -253,14 +253,7 @@ def handle_bb_steps(sender_id, message, step, state, driver, bbs_nodes):
             board = state['board']
             subject = state['subject']
             content = state['content']
-            node_id = get_node_id_from_num(sender_id, driver)
-            node_info = driver.get_nodes().get(node_id)
-            if node_info is None:
-                send_message("Error: Unable to retrieve your node information.", sender_id, driver)
-                update_user_state(sender_id, None)
-                return
-            user = node_info.get('user', {})
-            sender_short_name = user.get('shortName', f"Node {sender_id}")
+            sender_short_name = get_sender_short_name(sender_id, driver)
             _unique_id = add_bulletin(board, sender_short_name, subject, content, bbs_nodes, driver)
             send_message(f"Your bulletin '{subject}' has been posted to {board}.\n(╯°□°)╯📄📌[{board}]", sender_id, driver)
             handle_bb_steps(sender_id, 'e', 1, state, driver, bbs_nodes)
@@ -278,7 +271,7 @@ def handle_mail_steps(sender_id, message, step, state, driver, bbs_nodes):
     if step == 1:
         choice = message.lower()
         if choice == 'r':
-            sender_node_id = get_node_id_from_num(sender_id, driver)
+            sender_node_id = get_sender_id(sender_id, driver)
             mail = get_mail(sender_node_id)
             if mail:
                 send_message(f"You have {len(mail)} mail messages. Select a message number to read:", sender_id, driver)
@@ -297,7 +290,7 @@ def handle_mail_steps(sender_id, message, step, state, driver, bbs_nodes):
     elif step == 2:
         try:
             mail_id = int(message)
-            sender_node_id = get_node_id_from_num(sender_id, driver)
+            sender_node_id = get_sender_id(sender_id, driver)
             mail_data = get_mail_content(mail_id, sender_node_id)
             if mail_data:
                 sender, date, subject, content, unique_id = mail_data
@@ -332,7 +325,7 @@ def handle_mail_steps(sender_id, message, step, state, driver, bbs_nodes):
     elif step == 4:
         if message.lower() == "d":
             _unique_id = state['unique_id']
-            sender_node_id = get_node_id_from_num(sender_id, driver)
+            sender_node_id = get_sender_id(sender_id, driver)
             delete_mail(state['unique_id'], sender_node_id, bbs_nodes, driver)
             send_message("The message has been deleted 🗑️", sender_id, driver)
             update_user_state(sender_id, None)
@@ -380,8 +373,8 @@ def handle_mail_steps(sender_id, message, step, state, driver, bbs_nodes):
             content = state['content']
             recipient_name = get_node_name(recipient_id, driver)
 
-            sender_node_id = get_node_id_from_num(sender_id, driver)
-            sender_short_name = get_node_short_name(sender_node_id, driver)
+            sender_node_id = get_sender_id(sender_id, driver)
+            sender_short_name = get_sender_short_name(sender_id, driver)
             _unique_id = add_mail(sender_node_id, sender_short_name, recipient_id, subject, content, bbs_nodes, driver)
             send_message(f"Mail has been posted to the mailbox of {recipient_name}.\n(╯°□°)╯📨📬", sender_id, driver)
 
@@ -492,9 +485,9 @@ def handle_send_mail_command(sender_id, message, driver, bbs_nodes):
 
         recipient_id = nodes[0]['id']
         recipient_name = get_node_name(recipient_id, driver)
-        sender_short_name = get_node_short_name(get_node_id_from_num(sender_id, driver), driver)
+        sender_short_name = get_sender_short_name(sender_id, driver)
 
-        _unique_id = add_mail(get_node_id_from_num(sender_id, driver), sender_short_name, recipient_id, subject,
+        _unique_id = add_mail(get_sender_id(sender_id, driver), sender_short_name, recipient_id, subject,
                              content, bbs_nodes, driver)
         send_message(f"Mail has been sent to {recipient_name}.", sender_id, driver)
 
@@ -508,7 +501,7 @@ def handle_send_mail_command(sender_id, message, driver, bbs_nodes):
 
 def handle_check_mail_command(sender_id, driver):
     try:
-        sender_node_id = get_node_id_from_num(sender_id, driver)
+        sender_node_id = get_sender_id(sender_id, driver)
         mail = get_mail(sender_node_id)
         if not mail:
             send_message("You have no new messages.", sender_id, driver)
@@ -537,7 +530,7 @@ def handle_read_mail_command(sender_id, message, state, driver):
             return
 
         mail_id = mail[message_number][0]
-        sender_node_id = get_node_id_from_num(sender_id, driver)
+        sender_node_id = get_sender_id(sender_id, driver)
         mail_data = get_mail_content(mail_id, sender_node_id)
         if mail_data:
             sender, date, subject, content, _unique_id = mail_data
@@ -564,7 +557,7 @@ def handle_delete_mail_confirmation(sender_id, message, state, driver, bbs_nodes
 
         if choice == 'd':
             _unique_id = state['unique_id']
-            sender_node_id = get_node_id_from_num(sender_id, driver)
+            sender_node_id = get_sender_id(sender_id, driver)
             delete_mail(_unique_id, sender_node_id, bbs_nodes, driver)
             send_message("The message has been deleted 🗑️", sender_id, driver)
             update_user_state(sender_id, None)
@@ -592,13 +585,13 @@ def handle_post_bulletin_command(sender_id, message, driver, bbs_nodes):
         _, board_name, subject, content = parts
         
         if board_name.lower() == 'urgent':
-            node_id = get_node_id_from_num(sender_id, driver)
+            node_id = get_sender_id(sender_id, driver)
             allowed_nodes = getattr(driver, 'allowed_nodes', [])
             if allowed_nodes and node_id not in allowed_nodes:
                 send_message("You don't have permission to post to this board.", sender_id, driver)
                 return
 
-        sender_short_name = get_node_short_name(get_node_id_from_num(sender_id, driver), driver)
+        sender_short_name = get_sender_short_name(sender_id, driver)
 
         _unique_id = add_bulletin(board_name, sender_short_name, subject, content, bbs_nodes, driver)
         send_message(f"Your bulletin '{subject}' has been posted to {board_name}.", sender_id, driver)

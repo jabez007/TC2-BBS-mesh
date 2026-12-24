@@ -134,6 +134,26 @@ def get_node_short_name(node_id, driver):
     return driver.get_short_name(node_id)
 
 
+def get_sender_id(sender_num, driver):
+    """
+    Returns the node ID of whoever sent a message, even if the radio doesn't
+    know the node yet.
+
+    A new node has no entry until its NODEINFO arrives. Meshtastic derives the
+    ID from the number, so this is the ID the entry will have.
+    """
+    return get_node_id_from_num(sender_num, driver) or f"!{sender_num:08x}"
+
+
+def get_sender_short_name(sender_num, driver):
+    """
+    Returns the short name of whoever sent a message, or Meshtastic's default
+    short name if the radio doesn't know the node yet.
+    """
+    sender_id = get_sender_id(sender_num, driver)
+    return get_node_short_name(sender_id, driver) or sender_id[-4:]
+
+
 def send_bulletin_to_bbs_nodes(board, sender_short_name, subject, content, unique_id, bbs_nodes, driver):
     """
     Syncs a new bulletin header and content to known peer nodes.
