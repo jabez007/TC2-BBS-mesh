@@ -1,0 +1,90 @@
+"""The database administrator's menu, driven through its prompts."""
+
+import pytest
+
+import database_core
+import db_admin
+
+
+@pytest.fixture
+def admin(monkeypatch, tmp_path, capsys):
+    """Runs db_admin with the given answers and returns what it printed."""
+    database_core.set_db_path(str(tmp_path / "bbs.db"))
+    assert database_core.initialize_database()
+    conn = database_core.get_db_connection()
+    with conn:
+        conn.execute(
+            "INSERT INTO mesh_bulletins (board, sender_short_name, date, subject, content, unique_id) "
+            "VALUES ('General', 'SNDR', 'today', 'bulletin subject', 'text', 'u1')"
+        )
+        conn.execute(
+            "INSERT INTO mesh_mail (sender, sender_short_name, recipient, date, subject, content, unique_id) "
+            "VALUES ('!00001234', 'SNDR', '!0000abcd', 'today', 'mail subject', 'text', 'u2')"
+        )
+        conn.execute("INSERT INTO mesh_channels (name, url) VALUES ('channel name', 'http://example.com')")
+        conn.execute("INSERT INTO ham_messages (sender, receiver, message) VALUES ('K1ABC', 'W2XYZ', 'ham text')")
+    monkeypatch.setattr(db_admin, "clear_screen", lambda: None)
+
+    def run(*answers):
+        remaining = iter(answers)
+        monkeypatch.setattr("builtins.input", lambda _prompt: next(remaining))
+        db_admin.main()
+        assert list(remaining) == []
+        return capsys.readouterr().out
+
+    yield run
+    database_core.close_db_connection()
+    database_core.set_db_path(None)
+
+
+RECORDS = [
+    ("1", "5", "Subject: bulletin subject", "No mesh bulletins found."),
+    ("2", "6", "Subject: mail subject", "No mesh mail found."),
+    ("3", "7", "Name: channel name", "No mesh channels found."),
+    ("4", "8", "Msg: ham text", "No ham messages found."),
+]
+
+
+@pytest.mark.parametrize(("list_choice", "_delete", "record", "_none"), RECORDS)
+def test_each_list_choice_shows_its_own_records(admin, list_choice, _delete, record, _none):
+    output = admin(list_choice, "9")
+
+    assert [r for _, _, r, _ in RECORDS if r in output] == [record]
+
+
+@pytest.mark.parametrize(("list_choice", "delete", "_record", "none"), RECORDS)
+def test_each_delete_choice_removes_only_its_own_records(admin, list_choice, delete, _record, none):
+    admin(delete, "1", "9")
+
+    output = admin("1", "2", "3", "4", "9")
+    assert [n for _, _, _, n in RECORDS if n in output] == [none]
+
+
+def test_menu_lists_every_choice(admin):
+    assert (
+        "Menu:\n"
+        "1. List Mesh Bulletins\n"
+        "2. List Mesh Mail\n"
+        "3. List Mesh Channels\n"
+        "4. List Ham Messages\n"
+        "5. Delete Mesh Bulletins\n"
+        "6. Delete Mesh Mail\n"
+        "7. Delete Mesh Channels\n"
+        "8. Delete Ham Messages\n"
+        "9. Exit\n"
+    ) in admin("9")
+
+
+def test_unknown_choice_asks_again(admin):
+    output = admin("0", "", "9")
+
+    assert output.count("Invalid choice. Please try again.") == 2
+
+
+def test_admin_exits_with_an_error_when_the_database_cannot_open(monkeypatch):
+    monkeypatch.setattr(db_admin, "initialize_database", lambda: False)
+
+    with pytest.raises(SystemExit) as stopped:
+        db_admin.main()
+
+    assert stopped.value.code == 1

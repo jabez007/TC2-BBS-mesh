@@ -180,17 +180,25 @@ def delete_ham_message():
         _delete_records("ham_messages", "ham message", id_list_str)
 
 
+# The number to type, its label in the menu, and what it runs.
+menu_choices = {
+    "1": ("List Mesh Bulletins", list_mesh_bulletins),
+    "2": ("List Mesh Mail", list_mesh_mail),
+    "3": ("List Mesh Channels", list_mesh_channels),
+    "4": ("List Ham Messages", list_ham_messages),
+    "5": ("Delete Mesh Bulletins", delete_mesh_bulletin),
+    "6": ("Delete Mesh Mail", delete_mesh_mail),
+    "7": ("Delete Mesh Channels", delete_mesh_channel),
+    "8": ("Delete Ham Messages", delete_ham_message),
+}
+EXIT_CHOICE = "9"
+
+
 def display_menu():
     print("Menu:")
-    print("1. List Mesh Bulletins")
-    print("2. List Mesh Mail")
-    print("3. List Mesh Channels")
-    print("4. List Ham Messages")
-    print("5. Delete Mesh Bulletins")
-    print("6. Delete Mesh Mail")
-    print("7. Delete Mesh Channels")
-    print("8. Delete Ham Messages")
-    print("9. Exit")
+    for number, (label, _action) in menu_choices.items():
+        print(f"{number}. {label}")
+    print(f"{EXIT_CHOICE}. Exit")
 
 
 def display_banner():
@@ -277,24 +285,11 @@ def main():
             display_menu()
             choice = input_bold("Enter your choice: ")
             clear_screen()
-            if choice == "1":
-                list_mesh_bulletins()
-            elif choice == "2":
-                list_mesh_mail()
-            elif choice == "3":
-                list_mesh_channels()
-            elif choice == "4":
-                list_ham_messages()
-            elif choice == "5":
-                delete_mesh_bulletin()
-            elif choice == "6":
-                delete_mesh_mail()
-            elif choice == "7":
-                delete_mesh_channel()
-            elif choice == "8":
-                delete_ham_message()
-            elif choice == "9":
+            if choice == EXIT_CHOICE:
                 break
+            if choice in menu_choices:
+                _label, action = menu_choices[choice]
+                action()
             else:
                 print_bold("Invalid choice. Please try again.")
                 print_separator()
