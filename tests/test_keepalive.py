@@ -79,10 +79,11 @@ def quiet_mesh(monkeypatch, tmp_path):
             real_sleep(0.01)  # a keepalive waiting for the radio
             return
         # Simulated time passes faster than threads start, so let a keepalive
-        # finish first, unless the radio never takes it.
-        for thread in threading.enumerate():
-            if thread.name == "radio-keepalive" and not radio.is_stuck():
-                thread.join(timeout=5)
+        # finish first, unless the radio never takes it. threading.enumerate()
+        # can't find it: a thread leaves that list just before it has stopped.
+        keepalive = app.driver._keepalive_thread
+        if keepalive and not radio.is_stuck():
+            keepalive.join(timeout=5)
         clock.now += seconds
         # The heartbeat has to stay valid until the loop writes the next one.
         healthy, reason = healthcheck.check_heartbeat(app.heartbeat_path)
