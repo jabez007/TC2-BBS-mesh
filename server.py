@@ -302,6 +302,10 @@ Multi-Mode BBS Engine
 
         shutdown_executor(wait=False, cancel_futures=True)
 
+        self._close_driver()
+        self._write_heartbeat("DISCONNECTED")
+
+    def _close_driver(self):
         if self.driver:
             try:
                 # close() fences new packet work immediately, then drains any
@@ -311,14 +315,15 @@ Multi-Mode BBS Engine
                 logger.exception("Error closing driver")
             self.driver = None
 
-        self._write_heartbeat("DISCONNECTED")
-
     def shutdown(self):
         """
         Final application-level shutdown, releasing all global resources.
         """
         logger.info("BBS Application shutting down...")
         self.running = False
+        # A stop signal can interrupt _session_cleanup() before it closes the
+        # radio. Close it first, because workers may be waiting on the radio.
+        self._close_driver()
         shutdown_executor(wait=True)
 
         if self.js8call_client:

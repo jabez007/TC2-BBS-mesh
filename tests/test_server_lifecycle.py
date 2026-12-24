@@ -201,3 +201,34 @@ def test_server_exits_with_an_error_when_the_database_cannot_open(tmp_path):
 
     assert proc.returncode != 0, output
     assert str(unopenable) in output
+
+
+def test_stop_signal_during_cleanup_still_closes_the_radio(server, monkeypatch, tmp_path, restore_signal_handlers):
+    config_file = tmp_path / "bbs.ini"
+    write_config(config_file, f"[database]\ndb_path = {tmp_path / 'bbs.db'}\n")
+    monkeypatch.setenv("BBS_HEARTBEAT_PATH", str(tmp_path / "bbs_heartbeat"))
+    monkeypatch.setattr(sys, "argv", ["server.py", "--config", str(config_file)])
+    events = []
+    real_get_driver = server.get_driver
+
+    def get_driver(config):
+        driver, raw_interface = real_get_driver(config)
+        driver.close = lambda: events.append("radio closed")
+        return driver, raw_interface
+
+    def shutdown_executor(wait=True, **_kwargs):
+        if wait:
+            events.append("waited for workers")
+        else:
+            # docker stop arrives while a finished session is cleaned up.
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    monkeypatch.setattr(server, "get_driver", get_driver)
+    monkeypatch.setattr(server, "shutdown_executor", shutdown_executor)
+    app = server.BBSApp()
+    monkeypatch.setattr(app, "_run_monitoring_cycle", lambda _raw_interface: None)
+
+    app.run()
+
+    # Workers may be waiting on the radio, and closing it releases them.
+    assert events == ["radio closed", "waited for workers"]
