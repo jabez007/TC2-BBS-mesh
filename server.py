@@ -343,12 +343,14 @@ Multi-Mode BBS Engine
         KeyboardInterrupt unwinds the main thread into shutdown().
         Later stop signals are ignored so a second Ctrl-C can't cut
         shutdown() short. Docker still sends SIGKILL if it hangs.
+
+        This must not log or print. The signal can arrive while the main thread
+        is writing a log line, and then a second write raises an error in here.
         """
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
-        logger.info(f"Received {signal.Signals(signum).name}.")
         self.running = False
-        raise KeyboardInterrupt
+        raise KeyboardInterrupt(signal.Signals(signum).name)
 
     def run(self):
         """
@@ -409,7 +411,8 @@ Multi-Mode BBS Engine
                     if self.running:
                         time.sleep(10)
 
-        except KeyboardInterrupt:
+        except KeyboardInterrupt as stop:
+            logger.info(f"Received {stop}.")
             self.shutdown()
 
 

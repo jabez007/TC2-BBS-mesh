@@ -1,6 +1,7 @@
 """BBSApp startup, configuration, and shutdown."""
 
 import importlib
+import logging
 import os
 import signal
 import subprocess
@@ -245,4 +246,50 @@ def test_stop_signal_during_startup_shuts_down_cleanly(server, monkeypatch, tmp_
 
     server.BBSApp().run()
 
+    assert not heartbeat.exists()
+
+
+def test_stop_signal_while_a_log_line_is_written_still_stops(server, monkeypatch, tmp_path, restore_signal_handlers):
+    class Terminal:
+        """Refuses a write that starts during another one, as stderr does."""
+
+        writing = False
+
+        def write(self, _text):
+            if self.writing:
+                raise RuntimeError("reentrant call")
+            self.writing = True
+            try:
+                if signal.getsignal(signal.SIGTERM) == app._handle_stop_signal:
+                    signals_sent.append(signal.SIGTERM)
+                    os.kill(os.getpid(), signal.SIGTERM)
+            finally:
+                self.writing = False
+
+        def flush(self):
+            pass
+
+    signals_sent = []
+    heartbeat = tmp_path / "bbs_heartbeat"
+    monkeypatch.setenv("BBS_HEARTBEAT_PATH", str(heartbeat))
+    monkeypatch.setattr(sys, "argv", ["server.py", "--config", str(tmp_path / "config.ini")])
+    server.logger.setLevel(logging.INFO)
+    app = server.BBSApp()
+
+    def keep_running(_raw_interface):
+        app.running = False  # skips the reconnect delay
+        pytest.fail("the BBS kept running")
+
+    monkeypatch.setattr(app, "_run_monitoring_cycle", keep_running)
+    terminal = Terminal()
+    monkeypatch.setattr(sys, "stderr", terminal)
+    log_handler = logging.StreamHandler(terminal)
+    server.logger.addHandler(log_handler)
+    try:
+        app.run()
+    finally:
+        server.logger.removeHandler(log_handler)
+        server.logger.setLevel(logging.NOTSET)
+
+    assert signals_sent == [signal.SIGTERM]
     assert not heartbeat.exists()
