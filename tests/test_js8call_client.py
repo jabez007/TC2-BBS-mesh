@@ -11,10 +11,20 @@ import database_core
 
 
 @pytest.fixture
-def js8call(bbs, tmp_path):
+def js8call(bbs, monkeypatch):
     """Sends chunks to a connected client, hangs up, and returns the client."""
     import js8call_integration
 
+    reading = threading.Semaphore(0)
+
+    class ReportingSocket(socket.socket):
+        """Reports each time the client is ready for more data."""
+
+        def recv(self, size):
+            reading.release()
+            return super().recv(size)
+
+    monkeypatch.setattr(js8call_integration, "socket", ReportingSocket)
     listener = socket.create_server(("127.0.0.1", 0))
     listener.settimeout(5)
     received = []
@@ -31,11 +41,12 @@ def js8call(bbs, tmp_path):
                 conn.settimeout(5)
                 received.append(conn.recv(65500))
                 for chunk in chunks:
+                    # Only once the client has dealt with the last chunk, so it
+                    # never receives two together.
+                    if not reading.acquire(timeout=5):
+                        return
                     conn.sendall(chunk)
-                    # Wait until the client has read it, so chunks stay apart.
-                    drained.wait(0.05)
 
-        drained = threading.Event()
         server = threading.Thread(target=serve)
         server.start()
         client.connect()
