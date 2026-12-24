@@ -263,139 +263,160 @@ def handle_bb_steps(sender_id, message, step, state, driver, bbs_nodes):
     bulletin_steps[step](sender_id, message, state, driver, bbs_nodes)
 
 
+def _choose_mail_action(sender_id, message, state, driver, bbs_nodes):
+    choice = message.lower()
+    if choice == 'r':
+        _list_mail(sender_id, driver)
+    elif choice == 's':
+        send_message("What is the Short Name of the node you want to leave a message for?", sender_id, driver)
+        update_user_state(sender_id, {'command': 'MAIL', 'step': 3})
+    elif choice == 'x':
+        handle_help_command(sender_id, driver)
+
+
+def _list_mail(sender_id, driver):
+    mail = get_mail(get_sender_id(sender_id, driver))
+    if not mail:
+        send_message("There are no messages in your mailbox.📭", sender_id, driver)
+        update_user_state(sender_id, None)
+        return
+
+    send_message(f"You have {len(mail)} mail messages. Select a message number to read:", sender_id, driver)
+    for msg in mail:
+        send_message(f"-{msg[0]}-\nDate: {msg[3]}\nFrom: {msg[1]}\nSubject: {msg[2]}", sender_id, driver)
+    update_user_state(sender_id, {'command': 'MAIL', 'step': 2})
+
+
+def _show_mail(sender_id, message, state, driver, bbs_nodes):
+    try:
+        mail_id = int(message)
+        mail_data = get_mail_content(mail_id, get_sender_id(sender_id, driver))
+        if mail_data:
+            sender, date, subject, content, unique_id = mail_data
+            send_message(f"Date: {date}\nFrom: {sender}\nSubject: {subject}\n{content}", sender_id, driver)
+            send_message("What would you like to do with this message?\n[K]eep  [D]elete  [R]eply", sender_id, driver)
+            update_user_state(sender_id, {'command': 'MAIL', 'step': 4, 'mail_id': mail_id, 'unique_id': unique_id, 'sender': sender, 'subject': subject, 'content': content})
+        else:
+            send_message("Mail not found", sender_id, driver)
+            update_user_state(sender_id, None)
+    except (ValueError, TypeError, IndexError):
+        logger.info(f"Node {sender_id} provided invalid mail ID: {message}")
+        send_message("Mail not found", sender_id, driver)
+        update_user_state(sender_id, None)
+
+
+def _choose_recipient(sender_id, message, state, driver, bbs_nodes):
+    nodes = get_node_info(driver, message.lower())
+    if not nodes:
+        send_message("I'm unable to find that node in my database.", sender_id, driver)
+        handle_mail_command(sender_id, driver)
+    elif len(nodes) == 1:
+        _ask_mail_subject(sender_id, nodes[0]['id'], driver)
+    else:
+        send_message("There are multiple nodes with that short name. Which one would you like to leave a message for?", sender_id, driver)
+        for i, node in enumerate(nodes):
+            send_message(f"[{i}] {node['longName']}", sender_id, driver)
+        update_user_state(sender_id, {'command': 'MAIL', 'step': 6, 'nodes': nodes})
+
+
+def _ask_mail_subject(sender_id, recipient_id, driver):
+    recipient_name = get_node_name(recipient_id, driver)
+    send_message(f"What is the subject of your message to {recipient_name}?\nKeep it short.", sender_id, driver)
+    update_user_state(sender_id, {'command': 'MAIL', 'step': 5, 'recipient_id': recipient_id})
+
+
+def _keep_delete_or_reply(sender_id, message, state, driver, bbs_nodes):
+    choice = message.lower()
+    if choice == "r":
+        send_message(f"Send your reply to {state['sender']} now, followed by a message with END", sender_id, driver)
+        update_user_state(sender_id, {'command': 'MAIL', 'step': 7, 'reply_to_mail_id': state['mail_id'], 'subject': f"Re: {state['subject']}", 'content': ''})
+        return
+
+    if choice != "d":
+        send_message("The message has been kept in your inbox.✉️", sender_id, driver)
+    elif delete_mail(state['unique_id'], get_sender_id(sender_id, driver), bbs_nodes, driver):
+        send_message("The message has been deleted 🗑️", sender_id, driver)
+    else:
+        send_message("The message couldn't be deleted.", sender_id, driver)
+    update_user_state(sender_id, None)
+
+
+def _set_mail_subject(sender_id, message, state, driver, bbs_nodes):
+    send_message("Send your message. You can send it in multiple messages if it's too long for one.\nSend a single message with END when you're done", sender_id, driver)
+    update_user_state(sender_id, {'command': 'MAIL', 'step': 7, 'recipient_id': state['recipient_id'], 'subject': message, 'content': ''})
+
+
+def _choose_between_recipients(sender_id, message, state, driver, bbs_nodes):
+    try:
+        selected_node_index = int(message)
+        nodes = state.get('nodes', [])
+        if 0 <= selected_node_index < len(nodes):
+            _ask_mail_subject(sender_id, nodes[selected_node_index]['id'], driver)
+        else:
+            send_message("Invalid selection. Please choose a node from the list.", sender_id, driver)
+    except ValueError:
+        send_message("Invalid input. Please enter a number.", sender_id, driver)
+
+
+def _add_mail_text(sender_id, message, state, driver, bbs_nodes):
+    if message.lower() == "end":
+        _send_mail_draft(sender_id, state, driver, bbs_nodes)
+    else:
+        state['content'] += message + "\n"
+        update_user_state(sender_id, state)
+
+
+def _send_mail_draft(sender_id, state, driver, bbs_nodes):
+    if 'reply_to_mail_id' in state:
+        recipient_id = get_sender_id_by_mail_id(state['reply_to_mail_id'])  # Get the sender ID from the mail ID
+    else:
+        recipient_id = state.get('recipient_id')
+
+    if recipient_id is None:
+        send_message("Error: Recipient not found. Message cancelled.", sender_id, driver)
+        update_user_state(sender_id, None)
+        return
+
+    recipient_name = get_node_name(recipient_id, driver)
+    sender_node_id = get_sender_id(sender_id, driver)
+    sender_short_name = get_sender_short_name(sender_id, driver)
+    if not add_mail(sender_node_id, sender_short_name, recipient_id, state['subject'], state['content'], bbs_nodes, driver):
+        send_message("Your mail couldn't be saved. Send END to try again.", sender_id, driver)
+        return
+    send_message(f"Mail has been posted to the mailbox of {recipient_name}.\n(╯°□°)╯📨📬", sender_id, driver)
+
+    notification_message = f"You have a new mail message from {sender_short_name}. Check your mailbox by responding to this message with CM."
+    send_message(notification_message, recipient_id, driver)
+
+    update_user_state(sender_id, None)
+
+
+def _continue_or_leave_mail(sender_id, message, state, driver, bbs_nodes):
+    if message.lower() == "y":
+        handle_mail_command(sender_id, driver)
+    else:
+        send_message("Okay, feel free to send another command.", sender_id, driver)
+        update_user_state(sender_id, None)
+
+
+mail_steps = {
+    1: _choose_mail_action,
+    2: _show_mail,
+    3: _choose_recipient,
+    4: _keep_delete_or_reply,
+    5: _set_mail_subject,
+    6: _choose_between_recipients,
+    7: _add_mail_text,
+    8: _continue_or_leave_mail,
+}
+
+
 def handle_mail_steps(sender_id, message, step, state, driver, bbs_nodes):
     message = message.strip()
     if len(message) == 2 and message[1] == 'x':
         message = message[0]
 
-    if step == 1:
-        choice = message.lower()
-        if choice == 'r':
-            sender_node_id = get_sender_id(sender_id, driver)
-            mail = get_mail(sender_node_id)
-            if mail:
-                send_message(f"You have {len(mail)} mail messages. Select a message number to read:", sender_id, driver)
-                for msg in mail:
-                    send_message(f"-{msg[0]}-\nDate: {msg[3]}\nFrom: {msg[1]}\nSubject: {msg[2]}", sender_id, driver)
-                update_user_state(sender_id, {'command': 'MAIL', 'step': 2})
-            else:
-                send_message("There are no messages in your mailbox.📭", sender_id, driver)
-                update_user_state(sender_id, None)
-        elif choice == 's':
-            send_message("What is the Short Name of the node you want to leave a message for?", sender_id, driver)
-            update_user_state(sender_id, {'command': 'MAIL', 'step': 3})
-        elif choice == 'x':
-            handle_help_command(sender_id, driver)
-
-    elif step == 2:
-        try:
-            mail_id = int(message)
-            sender_node_id = get_sender_id(sender_id, driver)
-            mail_data = get_mail_content(mail_id, sender_node_id)
-            if mail_data:
-                sender, date, subject, content, unique_id = mail_data
-                send_message(f"Date: {date}\nFrom: {sender}\nSubject: {subject}\n{content}", sender_id, driver)
-                send_message("What would you like to do with this message?\n[K]eep  [D]elete  [R]eply", sender_id, driver)
-                update_user_state(sender_id, {'command': 'MAIL', 'step': 4, 'mail_id': mail_id, 'unique_id': unique_id, 'sender': sender, 'subject': subject, 'content': content})
-            else:
-                send_message("Mail not found", sender_id, driver)
-                update_user_state(sender_id, None)
-        except (ValueError, TypeError, IndexError):
-            logger.info(f"Node {sender_id} provided invalid mail ID: {message}")
-            send_message("Mail not found", sender_id, driver)
-            update_user_state(sender_id, None)
-
-    elif step == 3:
-        short_name = message.lower()
-        nodes = get_node_info(driver, short_name)
-        if not nodes:
-            send_message("I'm unable to find that node in my database.", sender_id, driver)
-            handle_mail_command(sender_id, driver)
-        elif len(nodes) == 1:
-            recipient_id = nodes[0]['id']
-            recipient_name = get_node_name(recipient_id, driver)
-            send_message(f"What is the subject of your message to {recipient_name}?\nKeep it short.", sender_id, driver)
-            update_user_state(sender_id, {'command': 'MAIL', 'step': 5, 'recipient_id': recipient_id})
-        else:
-            send_message("There are multiple nodes with that short name. Which one would you like to leave a message for?", sender_id, driver)
-            for i, node in enumerate(nodes):
-                send_message(f"[{i}] {node['longName']}", sender_id, driver)
-            update_user_state(sender_id, {'command': 'MAIL', 'step': 6, 'nodes': nodes})
-
-    elif step == 4:
-        if message.lower() == "d":
-            _unique_id = state['unique_id']
-            sender_node_id = get_sender_id(sender_id, driver)
-            if delete_mail(_unique_id, sender_node_id, bbs_nodes, driver):
-                send_message("The message has been deleted 🗑️", sender_id, driver)
-            else:
-                send_message("The message couldn't be deleted.", sender_id, driver)
-            update_user_state(sender_id, None)
-        elif message.lower() == "r":
-            sender = state['sender']
-            send_message(f"Send your reply to {sender} now, followed by a message with END", sender_id, driver)
-            update_user_state(sender_id, {'command': 'MAIL', 'step': 7, 'reply_to_mail_id': state['mail_id'], 'subject': f"Re: {state['subject']}", 'content': ''})
-        else:
-            send_message("The message has been kept in your inbox.✉️", sender_id, driver)
-            update_user_state(sender_id, None)
-
-    elif step == 5:
-        subject = message
-        send_message("Send your message. You can send it in multiple messages if it's too long for one.\nSend a single message with END when you're done", sender_id, driver)
-        update_user_state(sender_id, {'command': 'MAIL', 'step': 7, 'recipient_id': state['recipient_id'], 'subject': subject, 'content': ''})
-
-    elif step == 6:
-        try:
-            selected_node_index = int(message)
-            nodes = state.get('nodes', [])
-            if 0 <= selected_node_index < len(nodes):
-                selected_node = nodes[selected_node_index]
-                recipient_id = selected_node['id']
-                recipient_name = get_node_name(recipient_id, driver)
-                send_message(f"What is the subject of your message to {recipient_name}?\nKeep it short.", sender_id, driver)
-                update_user_state(sender_id, {'command': 'MAIL', 'step': 5, 'recipient_id': recipient_id})
-            else:
-                send_message("Invalid selection. Please choose a node from the list.", sender_id, driver)
-        except ValueError:
-            send_message("Invalid input. Please enter a number.", sender_id, driver)
-
-    elif step == 7:
-        if message.lower() == "end":
-            if 'reply_to_mail_id' in state:
-                recipient_id = get_sender_id_by_mail_id(state['reply_to_mail_id'])  # Get the sender ID from the mail ID
-            else:
-                recipient_id = state.get('recipient_id')
-            
-            if recipient_id is None:
-                send_message("Error: Recipient not found. Message cancelled.", sender_id, driver)
-                update_user_state(sender_id, None)
-                return
-
-            subject = state['subject']
-            content = state['content']
-            recipient_name = get_node_name(recipient_id, driver)
-
-            sender_node_id = get_sender_id(sender_id, driver)
-            sender_short_name = get_sender_short_name(sender_id, driver)
-            if not add_mail(sender_node_id, sender_short_name, recipient_id, subject, content, bbs_nodes, driver):
-                send_message("Your mail couldn't be saved. Send END to try again.", sender_id, driver)
-                return
-            send_message(f"Mail has been posted to the mailbox of {recipient_name}.\n(╯°□°)╯📨📬", sender_id, driver)
-
-            notification_message = f"You have a new mail message from {sender_short_name}. Check your mailbox by responding to this message with CM."
-            send_message(notification_message, recipient_id, driver)
-
-            update_user_state(sender_id, None)
-        else:
-            state['content'] += message + "\n"
-            update_user_state(sender_id, state)
-
-    elif step == 8:
-        if message.lower() == "y":
-            handle_mail_command(sender_id, driver)
-        else:
-            send_message("Okay, feel free to send another command.", sender_id, driver)
-            update_user_state(sender_id, None)
+    mail_steps[step](sender_id, message, state, driver, bbs_nodes)
 
 
 def handle_wall_of_shame_command(sender_id, driver):
