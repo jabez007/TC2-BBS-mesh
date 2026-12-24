@@ -125,7 +125,8 @@ class MeshtasticDriver(BaseRadioDriver):
         self._allowed_nodes = allowed_nodes if allowed_nodes is not None else []
         self._lifecycle = threading.Condition()
         self._active_calls = 0
-        self._closing = False
+        self._closing = False  # set for good by the first close(): no new calls
+        self._close_claimed = False  # one close() is closing the interface
         self._closed = False
         self._keepalive_thread = None
 
@@ -139,7 +140,7 @@ class MeshtasticDriver(BaseRadioDriver):
         Meshtastic interface is torn down.
         """
         with self._lifecycle:
-            if self._closing or self._closed:
+            if self._closing:
                 raise DriverClosedError("Radio driver is closing or already closed")
             self._active_calls += 1
 
@@ -252,26 +253,25 @@ class MeshtasticDriver(BaseRadioDriver):
 
     def close(self):
         with self._lifecycle:
-            if self._closed:
-                return None
-
-            if self._closing:
-                while not self._closed:
-                    self._lifecycle.wait()
-                return None
-
             self._closing = True
             while self._active_calls > 0:
                 self._drop_unsent_messages()
                 self._lifecycle.wait(timeout=0.5)
 
-        self._drop_unsent_messages()
+            # A stop signal can interrupt the wait above, and then shutdown()
+            # calls close() again. So claim the close only after the wait.
+            if self._close_claimed:
+                while not self._closed:
+                    self._lifecycle.wait()
+                return None
+            self._close_claimed = True
+
         try:
+            self._drop_unsent_messages()
             return self.interface.close()
         finally:
             with self._lifecycle:
                 self._closed = True
-                self._closing = False
                 self._lifecycle.notify_all()
 
 

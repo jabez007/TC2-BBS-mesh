@@ -1,3 +1,4 @@
+import _thread
 import threading
 import time
 import unittest
@@ -141,6 +142,29 @@ def test_close_releases_a_sender_waiting_for_the_radio(stopped_radio):
     assert not closer.is_alive(), "close() is still waiting"
     sender.join(timeout=5)
     assert not sender.is_alive(), "the sender is still waiting"
+
+
+def test_radio_closes_after_an_interrupted_close():
+    # A stop signal can interrupt the close that ends a session. shutdown() then
+    # closes the driver again.
+    interface = BlockingInterface()
+    driver = MeshtasticDriver(interface)
+    sender = threading.Thread(target=driver.send_text, args=("hello", "!peer"), daemon=True)
+    sender.start()
+    assert interface.started_send.wait(timeout=1)
+    threading.Timer(0.2, _thread.interrupt_main).start()
+    with pytest.raises(KeyboardInterrupt):
+        driver.close()
+
+    with pytest.raises(DriverClosedError):
+        driver.get_nodes()
+    closer = threading.Thread(target=driver.close, daemon=True)
+    closer.start()
+    interface.allow_send_to_finish.set()
+    closer.join(timeout=5)
+
+    assert not closer.is_alive(), "the second close() is still waiting"
+    assert interface.close_calls == 1
 
 
 if __name__ == "__main__":
