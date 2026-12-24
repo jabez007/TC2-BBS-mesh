@@ -76,6 +76,7 @@ from utils import (
     get_node_id_from_num,
     get_node_short_name,
     get_user_state,
+    parse_choice,
     send_message,
 )
 
@@ -275,10 +276,7 @@ def _get_menu_handler(letter, state):
 def process_message(sender_id, message, driver):
     """Replies to a direct message, given where the sender is in the menus."""
     state = get_user_state(sender_id)
-    text = message.lower().strip()
-    # "<letter>x" counts as the letter on its own.
-    if len(text) == 2 and text[1] == "x":
-        text = text[0]
+    text = parse_choice(message)
 
     for prefix, handler in quick_commands:
         if text.startswith(prefix):

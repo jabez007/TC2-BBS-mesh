@@ -16,7 +16,7 @@ from mesh_integration import (
 )
 from utils import (
     get_node_info, get_sender_id,
-    get_sender_short_name, send_message,
+    get_sender_short_name, parse_choice, send_message,
     update_user_state
 )
 
@@ -138,12 +138,9 @@ stats_reports = {
 
 
 def handle_stats_steps(sender_id, message, step, driver):
-    choice = message.lower().strip()
-    if len(choice) == 2 and choice[1] == 'x':
-        choice = choice[0]
-
     if step != 1:
         return
+    choice = parse_choice(message)
     if choice == 'x':
         handle_help_command(sender_id, driver)
     elif choice in stats_reports:
@@ -264,7 +261,7 @@ def handle_bb_steps(sender_id, message, step, state, driver, bbs_nodes):
 
 
 def _choose_mail_action(sender_id, message, state, driver, bbs_nodes):
-    choice = message.lower()
+    choice = parse_choice(message)
     if choice == 'r':
         _list_mail(sender_id, driver)
     elif choice == 's':
@@ -289,7 +286,7 @@ def _list_mail(sender_id, driver):
 
 def _show_mail(sender_id, message, state, driver, bbs_nodes):
     try:
-        mail_id = int(message)
+        mail_id = int(parse_choice(message))
         mail_data = get_mail_content(mail_id, get_sender_id(sender_id, driver))
         if mail_data:
             sender, date, subject, content, unique_id = mail_data
@@ -306,7 +303,8 @@ def _show_mail(sender_id, message, state, driver, bbs_nodes):
 
 
 def _choose_recipient(sender_id, message, state, driver, bbs_nodes):
-    nodes = get_node_info(driver, message.lower())
+    # A name can end in "x", so try it as typed before treating the "x" as added.
+    nodes = get_node_info(driver, message) or get_node_info(driver, parse_choice(message))
     if not nodes:
         send_message("I'm unable to find that node in my database.", sender_id, driver)
         handle_mail_command(sender_id, driver)
@@ -326,7 +324,7 @@ def _ask_mail_subject(sender_id, recipient_id, driver):
 
 
 def _keep_delete_or_reply(sender_id, message, state, driver, bbs_nodes):
-    choice = message.lower()
+    choice = parse_choice(message)
     if choice == "r":
         send_message(f"Send your reply to {state['sender']} now, followed by a message with END", sender_id, driver)
         update_user_state(sender_id, {'command': 'MAIL', 'step': 7, 'reply_to_mail_id': state['mail_id'], 'subject': f"Re: {state['subject']}", 'content': ''})
@@ -348,7 +346,7 @@ def _set_mail_subject(sender_id, message, state, driver, bbs_nodes):
 
 def _choose_between_recipients(sender_id, message, state, driver, bbs_nodes):
     try:
-        selected_node_index = int(message)
+        selected_node_index = int(parse_choice(message))
         nodes = state.get('nodes', [])
         if 0 <= selected_node_index < len(nodes):
             _ask_mail_subject(sender_id, nodes[selected_node_index]['id'], driver)
@@ -403,11 +401,7 @@ mail_steps = {
 
 
 def handle_mail_steps(sender_id, message, step, state, driver, bbs_nodes):
-    message = message.strip()
-    if len(message) == 2 and message[1] == 'x':
-        message = message[0]
-
-    mail_steps[step](sender_id, message, state, driver, bbs_nodes)
+    mail_steps[step](sender_id, message.strip(), state, driver, bbs_nodes)
 
 
 def handle_wall_of_shame_command(sender_id, driver):
@@ -431,7 +425,7 @@ def handle_channel_directory_command(sender_id, driver):
 
 
 def _choose_directory_action(sender_id, message, state, driver):
-    choice = message.lower()
+    choice = parse_choice(message)
     if choice == 'x':
         handle_help_command(sender_id, driver)
     elif choice == 'v':
@@ -456,7 +450,7 @@ def _list_directory(sender_id, driver):
 
 def _show_channel(sender_id, message, state, driver):
     try:
-        channel_index = int(message)
+        channel_index = int(parse_choice(message))
         channels = get_channels()
         if 0 <= channel_index < len(channels):
             channel_name, channel_url = channels[channel_index]
@@ -493,11 +487,7 @@ channel_directory_steps = {
 
 
 def handle_channel_directory_steps(sender_id, message, step, state, driver):
-    message = message.strip()
-    if len(message) == 2 and message[1] == 'x':
-        message = message[0]
-
-    channel_directory_steps[step](sender_id, message, state, driver)
+    channel_directory_steps[step](sender_id, message.strip(), state, driver)
 
 
 def handle_send_mail_command(sender_id, message, driver, bbs_nodes):
@@ -587,10 +577,7 @@ def handle_read_mail_command(sender_id, message, state, driver):
 
 def handle_delete_mail_confirmation(sender_id, message, state, driver, bbs_nodes):
     try:
-        choice = message.lower().strip()
-        if len(choice) == 2 and choice[1] == 'x':
-            choice = choice[0]
-
+        choice = parse_choice(message)
         if choice == 'd':
             _unique_id = state['unique_id']
             sender_node_id = get_sender_id(sender_id, driver)

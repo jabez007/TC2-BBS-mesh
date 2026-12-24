@@ -24,6 +24,18 @@ def get_user_state(user_id):
         return user_states.get(user_id, None)
 
 
+def parse_choice(message):
+    """
+    Returns a reply to a menu or list in lower case, without an added "x".
+
+    The Meshtastic web client couldn't send a single character, so "rx" means
+    "r" and "1x" means "1". Use this only for choices, because an "x" at the
+    end of typed text belongs there.
+    """
+    choice = message.lower().strip()
+    return choice[0] if len(choice) == 2 and choice[1] == 'x' else choice
+
+
 def send_message(message, destination, driver):
     """
     Sends a text message, splitting it into chunks if it exceeds the radio MTU.

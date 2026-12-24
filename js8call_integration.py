@@ -13,7 +13,7 @@ from meshtastic import BROADCAST_NUM
 
 from command_handlers import handle_help_command
 from database_core import get_db_connection, initialize_database
-from utils import send_message, update_user_state
+from utils import parse_choice, send_message, update_user_state
 
 config_file = "config.ini"
 MAX_RECV_BUFFER = 1024 * 1024  # 1MB limit for safety
@@ -287,12 +287,8 @@ def handle_js8call_command(sender_id, driver):
 
 
 def handle_js8call_steps(sender_id, message, step, driver, _state):
-    message = message.lower().strip()
-    if len(message) == 2 and message[1] == "x":
-        message = message[0]
-
     if step == 1:
-        choice = message
+        choice = parse_choice(message)
         if choice == "x":
             handle_help_command(sender_id, driver, "bbs")
             return
