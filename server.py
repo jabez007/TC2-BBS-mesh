@@ -356,13 +356,16 @@ Multi-Mode BBS Engine
         that keeps the BBS alive across transient hardware failures.
         """
         self._display_banner()
-        self._setup_config()
-        assert self.config is not None
 
+        # Before setup, which can take a while when it imports old databases.
+        # In Docker this is process 1, which ignores SIGTERM without a handler.
         signal.signal(signal.SIGTERM, self._handle_stop_signal)
         signal.signal(signal.SIGINT, self._handle_stop_signal)
 
         try:
+            self._setup_config()
+            assert self.config is not None
+
             while self.running:
                 try:
                     init_executor()

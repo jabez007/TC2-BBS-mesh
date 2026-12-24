@@ -232,3 +232,17 @@ def test_stop_signal_during_cleanup_still_closes_the_radio(server, monkeypatch, 
 
     # Workers may be waiting on the radio, and closing it releases them.
     assert events == ["radio closed", "waited for workers"]
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+def test_stop_signal_during_startup_shuts_down_cleanly(server, monkeypatch, tmp_path, restore_signal_handlers, signum):
+    heartbeat = tmp_path / "bbs_heartbeat"
+    monkeypatch.setenv("BBS_HEARTBEAT_PATH", str(heartbeat))
+    monkeypatch.setattr(sys, "argv", ["server.py", "--config", str(tmp_path / "config.ini")])
+    monkeypatch.setattr(server, "initialize_database", lambda: os.kill(os.getpid(), signum))
+    # A signal nobody handles would end the test run, so fail instead.
+    signal.signal(signal.SIGTERM, lambda *_: pytest.fail("SIGTERM was not handled"))
+
+    server.BBSApp().run()
+
+    assert not heartbeat.exists()
