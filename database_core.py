@@ -3,6 +3,7 @@ import threading
 import logging
 import os
 import configparser
+from contextlib import contextmanager
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -263,12 +264,116 @@ def _import_legacy_file(conn, source):
         conn.execute(f"DETACH DATABASE {LEGACY_SCHEMA}")
 
 
+@contextmanager
+def _setup_transaction(conn):
+    """
+    Commits the block's changes, or undoes them all if a statement fails.
+
+    If the caller already has a transaction open, a savepoint limits the undo
+    to this block's changes, and the caller's transaction stays open.
+    """
+    if not conn.in_transaction:
+        conn.execute("BEGIN EXCLUSIVE")
+        try:
+            yield
+            conn.commit()
+        except sqlite3.Error:
+            conn.rollback()
+            raise
+        return
+
+    savepoint = "sp_initialize_database"
+    conn.execute(f"SAVEPOINT {savepoint}")
+    try:
+        yield
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+    except sqlite3.Error:
+        for statement in (f"ROLLBACK TO SAVEPOINT {savepoint}", f"RELEASE SAVEPOINT {savepoint}"):
+            try:
+                conn.execute(statement)
+            except sqlite3.Error:
+                logger.debug(f"Failed during initialization rollback: {statement}", exc_info=True)
+        raise
+
+
+def _create_schema(conn):
+    c = conn.cursor()
+    c.execute('''CREATE TABLE IF NOT EXISTS mesh_bulletins (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    board TEXT NOT NULL,
+                    sender_short_name TEXT NOT NULL,
+                    date TEXT NOT NULL,
+                    subject TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    unique_id TEXT NOT NULL UNIQUE
+                )''')
+    c.execute('''CREATE TABLE IF NOT EXISTS mesh_mail (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sender TEXT NOT NULL,
+                    sender_short_name TEXT NOT NULL,
+                    recipient TEXT NOT NULL,
+                    date TEXT NOT NULL,
+                    subject TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    unique_id TEXT NOT NULL UNIQUE
+                )''')
+    c.execute('''CREATE TABLE IF NOT EXISTS mesh_channels (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    UNIQUE(name, url)
+                )''')
+
+    c.execute('CREATE INDEX IF NOT EXISTS idx_mesh_bulletins_board ON mesh_bulletins(board)')
+    c.execute('CREATE INDEX IF NOT EXISTS idx_mesh_mail_recipient ON mesh_mail(recipient)')
+
+    c.execute('''CREATE TABLE IF NOT EXISTS ham_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sender TEXT,
+                    receiver TEXT,
+                    message TEXT,
+                    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+                )''')
+    c.execute('''CREATE TABLE IF NOT EXISTS ham_groups (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sender TEXT,
+                    groupname TEXT,
+                    message TEXT,
+                    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+                )''')
+    c.execute('''CREATE TABLE IF NOT EXISTS ham_urgent (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sender TEXT,
+                    groupname TEXT,
+                    message TEXT,
+                    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+                )''')
+
+    c.execute('''CREATE TABLE IF NOT EXISTS legacy_imports (
+                    source_path TEXT PRIMARY KEY,
+                    imported_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                )''')
+
+
+def _import_legacy_files(conn):
+    """
+    Imports each old database file in its own transaction.
+
+    A bad old file is logged and retried next start; it must not stop the BBS
+    or the import of the other file.
+    """
+    for source in _legacy_db_candidates(get_db_path()):
+        try:
+            _import_legacy_file(conn, source)
+        except sqlite3.Error:
+            logger.exception(f"Could not import legacy database {source}; will retry on next start")
+
+
 def initialize_database():
     """
     Initializes the database schema and performs data migrations.
     Creates all required tables and indexes if they do not exist.
     Uses an exclusive transaction to prevent race conditions during DDL and migration.
-    Guards against nested transaction errors by checking conn.in_transaction.
 
     Returns:
         bool: True if initialization and migration were successful, False otherwise.
@@ -276,113 +381,19 @@ def initialize_database():
     conn = get_db_connection()
     if conn is None:
         return False
-    
-    # If a transaction is already active on this connection (e.g. from a caller),
-    # create a savepoint so schema setup can roll back without poisoning the
-    # caller's outer transaction.
-    manage_transaction = not conn.in_transaction
-    savepoint_name = "sp_initialize_database"
-    savepoint_active = False
-    
-    try:
-        if manage_transaction:
-            conn.execute("BEGIN EXCLUSIVE")
-        else:
-            conn.execute(f"SAVEPOINT {savepoint_name}")
-            savepoint_active = True
-        
-        c = conn.cursor()
-        c.execute('''CREATE TABLE IF NOT EXISTS mesh_bulletins (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        board TEXT NOT NULL,
-                        sender_short_name TEXT NOT NULL,
-                        date TEXT NOT NULL,
-                        subject TEXT NOT NULL,
-                        content TEXT NOT NULL,
-                        unique_id TEXT NOT NULL UNIQUE
-                    )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS mesh_mail (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        sender TEXT NOT NULL,
-                        sender_short_name TEXT NOT NULL,
-                        recipient TEXT NOT NULL,
-                        date TEXT NOT NULL,
-                        subject TEXT NOT NULL,
-                        content TEXT NOT NULL,
-                        unique_id TEXT NOT NULL UNIQUE
-                    )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS mesh_channels (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        name TEXT NOT NULL,
-                        url TEXT NOT NULL,
-                        UNIQUE(name, url)
-                    )''')
-        
-        c.execute('CREATE INDEX IF NOT EXISTS idx_mesh_bulletins_board ON mesh_bulletins(board)')
-        c.execute('CREATE INDEX IF NOT EXISTS idx_mesh_mail_recipient ON mesh_mail(recipient)')
-        
-        c.execute('''CREATE TABLE IF NOT EXISTS ham_messages (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        sender TEXT,
-                        receiver TEXT,
-                        message TEXT,
-                        timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-                    )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS ham_groups (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        sender TEXT,
-                        groupname TEXT,
-                        message TEXT,
-                        timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-                    )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS ham_urgent (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        sender TEXT,
-                        groupname TEXT,
-                        message TEXT,
-                        timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-                    )''')
-        
-        c.execute('''CREATE TABLE IF NOT EXISTS legacy_imports (
-                        source_path TEXT PRIMARY KEY,
-                        imported_at DATETIME DEFAULT CURRENT_TIMESTAMP
-                    )''')
 
-        # Migrations are processed within the same exclusive transaction.
-        _migrate_legacy_data(conn)
-        
-        if manage_transaction:
-            conn.commit()
-        elif savepoint_active:
-            conn.execute(f"RELEASE SAVEPOINT {savepoint_name}")
-            savepoint_active = False
-            
-        # ATTACH can't run inside a transaction, so separate files are
-        # imported after the schema commit, each in its own transaction.
-        # A bad old file is logged and retried next start; it must not stop
-        # the BBS or the import of the other file.
-        if manage_transaction:
-            for source in _legacy_db_candidates(get_db_path()):
-                try:
-                    _import_legacy_file(conn, source)
-                except sqlite3.Error:
-                    logger.exception(f"Could not import legacy database {source}; will retry on next start")
+    try:
+        with _setup_transaction(conn):
+            _create_schema(conn)
+            _migrate_legacy_data(conn)
+
+        # ATTACH can't run inside a transaction, so separate files are imported
+        # after the schema commit, and not at all inside a caller's transaction.
+        if not conn.in_transaction:
+            _import_legacy_files(conn)
 
         logger.info("Database schema initialized and migrated successfully.")
         return True
     except sqlite3.Error:
-        if manage_transaction:
-            conn.rollback()
-        elif savepoint_active:
-            try:
-                conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint_name}")
-            except sqlite3.Error:
-                logger.debug("Failed to rollback to savepoint during initialization", exc_info=True)
-            finally:
-                try:
-                    conn.execute(f"RELEASE SAVEPOINT {savepoint_name}")
-                except sqlite3.Error:
-                    logger.debug("Failed to release savepoint during initialization rollback", exc_info=True)
-                savepoint_active = False
         logger.exception("Failed to initialize database schema")
         return False
