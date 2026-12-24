@@ -37,13 +37,12 @@ def test_healthcheck_never_connects_to_the_radio(tmp_path):
             interface=f"type = tcp\nhostname = 127.0.0.1\nport = {radio.getsockname()[1]}\n",
         )
         try:
-            assert wait_for(heartbeat.exists), "server never wrote a heartbeat"
-            code, output = healthcheck(tmp_path, BBS_HEARTBEAT_PATH=str(heartbeat))
+            healthy = wait_for(lambda: healthcheck(tmp_path, BBS_HEARTBEAT_PATH=str(heartbeat))[0] == 0)
         finally:
             proc.kill()
             proc.communicate()
 
-        assert code == 0, output
+        assert healthy, "the server never became healthy"
         with pytest.raises(BlockingIOError):
             radio.accept()
 
