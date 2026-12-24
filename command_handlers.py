@@ -391,14 +391,6 @@ def _send_mail_draft(sender_id, state, driver, bbs_nodes):
     update_user_state(sender_id, None)
 
 
-def _continue_or_leave_mail(sender_id, message, state, driver, bbs_nodes):
-    if message.lower() == "y":
-        handle_mail_command(sender_id, driver)
-    else:
-        send_message("Okay, feel free to send another command.", sender_id, driver)
-        update_user_state(sender_id, None)
-
-
 mail_steps = {
     1: _choose_mail_action,
     2: _show_mail,
@@ -407,7 +399,6 @@ mail_steps = {
     5: _set_mail_subject,
     6: _choose_between_recipients,
     7: _add_mail_text,
-    8: _continue_or_leave_mail,
 }
 
 
