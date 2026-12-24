@@ -547,7 +547,7 @@ def handle_read_mail_command(sender_id, message, state, driver):
             update_user_state(sender_id, {'command': 'CHECK_MAIL', 'step': 2, 'mail_id': mail_id, 'unique_id': _unique_id, 'sender': sender, 'subject': subject, 'content': content})
         else:
             send_message("Message not found or has been deleted.", sender_id, driver)
-            update_user_state(sender_id, {'command': None})
+            update_user_state(sender_id, None)
 
     except ValueError:
         send_message("Invalid input. Please enter a valid message number.", sender_id, driver)

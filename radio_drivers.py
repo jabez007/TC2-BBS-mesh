@@ -3,6 +3,8 @@ import logging
 import threading
 from contextlib import contextmanager
 
+from meshtastic.protobuf import admin_pb2, portnums_pb2
+
 logger = logging.getLogger(__name__)
 
 
@@ -92,12 +94,13 @@ class BaseRadioDriver(abc.ABC):
         raise NotImplementedError
 
     @abc.abstractmethod
-    def getNode(self, node_id):
+    def send_keepalive(self):
         """
-        Retrieves a node object for direct interaction (e.g., keepalives).
+        Asks the local radio for a reply, without waiting for it.
 
-        Args:
-            node_id (str): The unique string ID of the node.
+        The reply arrives as an ordinary received packet, which shows the radio
+        is still answering. Must not transmit over the air or block. Raises if
+        the previous keepalive is still waiting to be sent.
         """
         raise NotImplementedError
 
@@ -124,6 +127,7 @@ class MeshtasticDriver(BaseRadioDriver):
         self._active_calls = 0
         self._closing = False
         self._closed = False
+        self._keepalive_thread = None
 
     @contextmanager
     def _driver_call(self):
@@ -202,9 +206,49 @@ class MeshtasticDriver(BaseRadioDriver):
             return node_info["user"].get("shortName")
         return None
 
-    def getNode(self, node_id):
-        with self._driver_call() as interface:
-            return interface.getNode(node_id)
+    def send_keepalive(self):
+        # Any send can wait on the radio without a limit, so the caller's thread
+        # must not do it: the server's watchdog runs there. close() releases a
+        # keepalive that is still waiting.
+        if self._keepalive_thread and self._keepalive_thread.is_alive():
+            raise RuntimeError("the radio hasn't accepted the previous keepalive")
+        self._keepalive_thread = threading.Thread(
+            target=self._request_own_metadata, name="radio-keepalive", daemon=True
+        )
+        self._keepalive_thread.start()
+
+    def _request_own_metadata(self):
+        # Not interface.getNode(): it waits up to 15 minutes for an answer and
+        # then calls sys.exit(), which stops the whole BBS.
+        try:
+            with self._driver_call() as interface:
+                interface.sendData(
+                    admin_pb2.AdminMessage(get_device_metadata_request=True),
+                    destinationId=interface.myInfo.my_node_num,
+                    portNum=portnums_pb2.PortNum.ADMIN_APP,
+                    wantResponse=True,
+                )
+        except DriverClosedError:
+            logger.debug("Radio closed before the keepalive was sent")
+        except Exception as e:
+            logger.warning(f"Keepalive failed: {e}")
+
+    def _transmit_queue_full(self):
+        """
+        Whether sending would wait for the radio.
+
+        The library waits without a limit for space in the radio's transmit
+        queue, and a radio that stopped never frees any.
+        """
+        status = self.interface.queueStatus
+        return status is not None and status.free <= 0
+
+    def _drop_unsent_messages(self):
+        """Releases anything waiting for the radio's queue, including the library's own close()."""
+        if self._transmit_queue_full():
+            logger.warning("The radio's transmit queue is full. Dropping unsent messages to close.")
+            self.interface.queue.clear()
+            self.interface.queueStatus = None  # the library then assumes there is space
 
     def close(self):
         with self._lifecycle:
@@ -218,8 +262,10 @@ class MeshtasticDriver(BaseRadioDriver):
 
             self._closing = True
             while self._active_calls > 0:
-                self._lifecycle.wait()
+                self._drop_unsent_messages()
+                self._lifecycle.wait(timeout=0.5)
 
+        self._drop_unsent_messages()
         try:
             return self.interface.close()
         finally:
@@ -278,5 +324,5 @@ class MeshCoreStubDriver(BaseRadioDriver):
     def close(self):
         pass
 
-    def getNode(self, node_id):
-        return None
+    def send_keepalive(self):
+        pass

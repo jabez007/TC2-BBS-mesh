@@ -202,3 +202,16 @@ def test_stats_counts_the_nodes_the_radio_knows(bbs):
     [(_, stats), _menu] = bbs(SENDER_NUM, "n")
 
     assert stats.startswith("Total nodes seen:\n- All time: 3\n")
+
+
+def test_menu_answers_after_choosing_mail_that_was_just_deleted(bbs):
+    unique_id = bbs.mesh.add_mail(RECIPIENT_ID, "RCPT", SENDER_ID, "Hi", "Hello", [], bbs.driver)
+    [(_, listing)] = bbs(SENDER_NUM, "cm")
+    [mail_number] = re.findall(r"^(\d+)", listing, re.MULTILINE)
+    bbs.mesh.delete_mail(unique_id, SENDER_ID, [], bbs.driver)
+    assert bbs(SENDER_NUM, mail_number) == [(SENDER_ID, "Message not found or has been deleted.")]
+
+    [(destination, menu)] = bbs(SENDER_NUM, "hello")
+
+    assert destination == SENDER_ID
+    assert "[B]BS" in menu

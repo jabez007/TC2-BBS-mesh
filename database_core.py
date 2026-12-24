@@ -3,41 +3,28 @@ import threading
 import logging
 import os
 import configparser
-import time
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 thread_local = threading.local()
-_connections = {}
-_connections_lock = threading.Lock()
-_db_path_version = 0
 
 DEFAULT_DB_PATH = 'bbs.db'
 _custom_db_path = None
 
 def set_db_path(path):
     """
-    Sets a custom path for the SQLite database and invalidates all existing connections.
+    Sets a custom path for the SQLite database.
+
+    Closes the calling thread's connection. Other threads keep any connection
+    they already opened, so call this before starting threads that use the
+    database.
 
     Args:
         path (str): The new filesystem path for the database.
     """
-    global _custom_db_path, _db_path_version
+    global _custom_db_path
     _custom_db_path = path
-    
-    # Invalidate existing connections across all threads to ensure the new path is picked up immediately.
-    with _connections_lock:
-        for tid, conn in list(_connections.items()):
-            try:
-                conn.close()
-            except Exception:
-                logger.exception(f"Error closing tracked connection for thread {tid}")
-        _connections.clear()
-        _db_path_version += 1
-    
-    if hasattr(thread_local, 'connection'):
-        thread_local.connection = None
-        thread_local.conn_version = None
+    close_db_connection()
 
 def _read_module_config(section, option):
     """Reads one option from the config.ini beside this module, or None."""
@@ -93,95 +80,34 @@ def get_db_connection():
     Returns:
         sqlite3.Connection: The active thread-local connection, or None on failure.
     """
-    global _db_path_version
-    
-    if hasattr(thread_local, 'connection') and thread_local.connection is not None:
-        if getattr(thread_local, 'conn_version', -1) != _db_path_version:
-            try:
-                thread_local.connection.close()
-            except sqlite3.Error as e:
-                logger.debug(f"Error closing stale connection: {e}")
-            
-            # Ensure the stale connection is removed from tracking to avoid later 
-            # attempts to close an already-closed socket.
-            with _connections_lock:
-                _connections.pop(threading.get_ident(), None)
-            thread_local.connection = None
+    conn = getattr(thread_local, 'connection', None)
+    if conn is not None:
+        return conn
 
-    if not hasattr(thread_local, 'connection') or thread_local.connection is None:
-        max_retries = 5
-        retry_count = 0
-        while retry_count < max_retries:
-            current_version = _db_path_version
-            db_path = get_db_path()
-            conn = None
-            try:
-                conn = sqlite3.connect(db_path, timeout=30, check_same_thread=False)
-                # WAL mode is essential for allowing simultaneous reads/writes in a shared BBS environment.
-                conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute("PRAGMA synchronous=NORMAL")
-                
-                # Verify the path version again after setup to prevent using a connection 
-                # that was invalidated during the relatively slow connect() call.
-                if _db_path_version != current_version:
-                    conn.close()
-                    conn = None
-                    retry_count += 1
-                    time.sleep(0.1)
-                    continue
+    db_path = get_db_path()
+    try:
+        conn = sqlite3.connect(db_path, timeout=30)
+        # WAL mode is essential for allowing simultaneous reads/writes in a shared BBS environment.
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+    except sqlite3.Error:
+        logger.exception(f"Failed to connect to database at {db_path}")
+        if conn is not None:
+            conn.close()
+        return None
 
-                retry_needed = False
-                with _connections_lock:
-                    if _db_path_version != current_version:
-                        conn.close()
-                        conn = None
-                        retry_count += 1
-                        retry_needed = True
-                    else:
-                        thread_local.connection = conn
-                        thread_local.conn_version = current_version
-                        _connections[threading.get_ident()] = conn
-                
-                if retry_needed:
-                    time.sleep(0.1)
-                    continue
-                break
-            except sqlite3.Error:
-                if conn:
-                    try:
-                        conn.close()
-                    except Exception:
-                        pass
-                logger.exception(f"Failed to connect to database at {db_path}")
-                return None
-            except Exception:
-                if conn:
-                    try:
-                        conn.close()
-                    except Exception:
-                        pass
-                raise
-        
-        if retry_count >= max_retries:
-            logger.error(f"Exceeded max retries ({max_retries}) to obtain database connection.")
-            return None
-    return thread_local.connection
+    thread_local.connection = conn
+    return conn
 
 def close_db_connection():
-    """
-    Closes the connection for the current thread and removes it from the shared tracker.
-    """
-    if hasattr(thread_local, 'connection') and thread_local.connection is not None:
+    """Closes the connection for the current thread."""
+    conn = getattr(thread_local, 'connection', None)
+    thread_local.connection = None
+    if conn is not None:
         try:
-            conn = thread_local.connection
             conn.close()
         except sqlite3.Error:
             logger.exception("Error closing database connection")
-        finally:
-            with _connections_lock:
-                _connections.pop(threading.get_ident(), None)
-            thread_local.connection = None
-            thread_local.conn_version = None
 
 # (old table, new table, columns) for data written by the pre-refactor schema.
 LEGACY_TABLES = [

@@ -131,189 +131,174 @@ board_action_handlers = {
 }
 
 
-def process_message(sender_id, message, driver, is_sync_message=False):
+def _sync_bulletin(message, driver):
+    # Content may contain "|", so take the unique_id from the end first.
+    head, unique_id = message.rsplit("|", 1)
+    _, board, sender_short_name, subject, content = head.split("|", 4)
+    add_bulletin(board, sender_short_name, subject, content, [], driver, unique_id=unique_id)
+
+
+def _sync_mail(message, driver):
+    head, unique_id = message.rsplit("|", 1)
+    _, sender_id, sender_short_name, recipient_id, subject, content = head.split("|", 5)
+    add_mail(sender_id, sender_short_name, recipient_id, subject, content, [], driver, unique_id=unique_id)
+
+
+def _sync_bulletin_deletion(message, driver):
+    unique_id = message.split("|")[1]
+    delete_bulletin(unique_id, [], driver)
+
+
+def _sync_mail_deletion(message, driver):
+    unique_id = message.split("|")[1]
+    logger.info(f"Processing delete mail with unique_id: {unique_id}")
+    delete_mail(unique_id, get_recipient_id_by_mail(unique_id), [], driver)
+
+
+def _sync_channel(message, driver):
+    _, name, url, *_ = message.split("|")
+    add_channel(name, url, bbs_nodes=[], driver=None)
+
+
+# Messages from peer BBS nodes, by the text before the first "|". The handlers
+# pass no peers on, so an update isn't echoed back.
+sync_handlers = {
+    "BULLETIN": _sync_bulletin,
+    "MAIL": _sync_mail,
+    "DELETE_BULLETIN": _sync_bulletin_deletion,
+    "DELETE_MAIL": _sync_mail_deletion,
+    "CHANNEL": _sync_channel,
+}
+
+
+def get_sync_handler(message):
+    """Returns the handler for a peer's sync message, or None for ordinary text."""
+    kind, separator, _ = message.partition("|")
+    return sync_handlers.get(kind) if separator else None
+
+
+def apply_sync_message(handler, message, driver):
+    try:
+        handler(message, driver)
+    except (IndexError, ValueError):  # too few fields
+        logger.warning(f"Malformed sync message: {message}")
+
+
+# Commands that work from anywhere, matched by how the message starts.
+quick_commands = [
+    ("sm,,", lambda sender_id, message, driver: handle_send_mail_command(
+        sender_id, message, driver, driver.bbs_nodes
+    )),
+    ("cm", lambda sender_id, message, driver: handle_check_mail_command(sender_id, driver)),
+    ("pb,,", lambda sender_id, message, driver: handle_post_bulletin_command(
+        sender_id, message, driver, driver.bbs_nodes
+    )),
+    ("cb,,", handle_check_bulletin_command),
+    ("chp,,", handle_post_channel_command),
+    ("chl", lambda sender_id, message, driver: handle_list_channels_command(sender_id, driver)),
+]
+
+
+def _handle_mailbox_steps(sender_id, message, step, state, driver):
+    if step == 1:
+        handle_read_mail_command(sender_id, message, state, driver)
+    elif step == 2:
+        handle_delete_mail_confirmation(sender_id, message, state, driver, driver.bbs_nodes)
+
+
+# These take every reply themselves, including "x" and menu letters.
+js8call_step_handlers = {
+    "JS8CALL_MENU": lambda sender_id, message, step, state, driver: handle_js8call_steps(
+        sender_id, message, step, driver, state
+    ),
+    "GROUP_MESSAGES": handle_group_message_selection,
+}
+
+# What a reply means while the sender is part-way through a command.
+step_handlers = {
+    "MAIL": lambda sender_id, message, step, state, driver: handle_mail_steps(
+        sender_id, message, step, state, driver, driver.bbs_nodes
+    ),
+    "BULLETIN": lambda sender_id, message, step, state, driver: handle_bb_steps(
+        sender_id, message, step, state, driver, driver.bbs_nodes
+    ),
+    "BULLETIN_READ": lambda sender_id, message, step, state, driver: handle_bb_steps(
+        sender_id, message, 3, state, driver, driver.bbs_nodes
+    ),
+    "BULLETIN_POST": lambda sender_id, message, step, state, driver: handle_bb_steps(
+        sender_id, message, 4, state, driver, driver.bbs_nodes
+    ),
+    "BULLETIN_POST_CONTENT": lambda sender_id, message, step, state, driver: handle_bb_steps(
+        sender_id, message, 5, state, driver, driver.bbs_nodes
+    ),
+    "STATS": lambda sender_id, message, step, state, driver: handle_stats_steps(
+        sender_id, message, step, driver
+    ),
+    "CHANNEL_DIRECTORY": handle_channel_directory_steps,
+    "CHECK_MAIL": _handle_mailbox_steps,
+    "CHECK_BULLETIN": lambda sender_id, message, step, state, driver: handle_read_bulletin_command(
+        sender_id, message, state, driver
+    ),
+    "CHECK_CHANNEL": lambda sender_id, message, step, state, driver: handle_read_channel_command(
+        sender_id, message, state, driver
+    ),
+    "LIST_CHANNELS": lambda sender_id, message, step, state, driver: handle_read_channel_command(
+        sender_id, message, state, driver
+    ),
+}
+
+# Where a menu letter is a choice. In any other command it is an answer to the
+# current step (a subject, a short name, a content line).
+menu_commands = {
+    "MAIN_MENU", "MENU", "BULLETIN_MENU", "BULLETIN_ACTION", "STATS",
+    "CHECK_MAIL", "CHECK_BULLETIN", "CHECK_CHANNEL", "LIST_CHANNELS", "CHANNEL_DIRECTORY",
+}
+
+
+def _get_menu_handler(letter, state):
+    """Returns the handler for a menu letter, or None if it isn't a choice here."""
+    command = state["command"] if state else "MAIN_MENU"
+    if command not in menu_commands:
+        return None
+    if command == "BULLETIN_ACTION":
+        handler = board_action_handlers.get(letter)
+        return handler and (lambda sender_id, driver: handler(sender_id, driver, state))
+    if command == "BULLETIN_MENU":
+        return bulletin_menu_handlers.get(letter)
+    if command == "MENU" and state["menu"] == "bbs":
+        return bbs_menu_handlers.get(letter)
+    if command == "MENU" and state["menu"] == "utilities":
+        return utilities_menu_handlers.get(letter)
+    return main_menu_handlers.get(letter)
+
+
+def process_message(sender_id, message, driver):
+    """Replies to a direct message, given where the sender is in the menus."""
     state = get_user_state(sender_id)
-    message_lower = message.lower().strip()
-    message_strip = message.strip()
+    text = message.lower().strip()
+    # "<letter>x" counts as the letter on its own.
+    if len(text) == 2 and text[1] == "x":
+        text = text[0]
 
-    bbs_nodes = driver.bbs_nodes
+    for prefix, handler in quick_commands:
+        if text.startswith(prefix):
+            handler(sender_id, message.strip(), driver)
+            return
 
-    # Handle repeated characters for single character commands using a prefix
-    if len(message_lower) == 2 and message_lower[1] == "x":
-        message_lower = message_lower[0]
+    command = state["command"] if state else "MAIN_MENU"
+    if command in js8call_step_handlers:
+        js8call_step_handlers[command](sender_id, message, state["step"], state, driver)
+        return
 
-    if is_sync_message:
-        try:
-            if message.startswith("BULLETIN|"):
-                # Robust split: extract unique_id from end, then split prefix
-                if message.count("|") < 5:
-                    logger.warning(f"Malformed BULLETIN sync message: {message}")
-                    return
-                remainder, unique_id = message.rsplit("|", 1)
-                parts = remainder.split("|", 4)
-                board, sender_short_name, subject, content = (
-                    parts[1],
-                    parts[2],
-                    parts[3],
-                    parts[4],
-                )
-                add_bulletin(
-                    board,
-                    sender_short_name,
-                    subject,
-                    content,
-                    [],
-                    driver,
-                    unique_id=unique_id,
-                )
-            elif message.startswith("MAIL|"):
-                if message.count("|") < 6:
-                    logger.warning(f"Malformed MAIL sync message: {message}")
-                    return
-                remainder, unique_id = message.rsplit("|", 1)
-                parts = remainder.split("|", 5)
-                sender_id, sender_short_name, recipient_id, subject, content = (
-                    parts[1],
-                    parts[2],
-                    parts[3],
-                    parts[4],
-                    parts[5],
-                )
-                add_mail(
-                    sender_id,
-                    sender_short_name,
-                    recipient_id,
-                    subject,
-                    content,
-                    [],
-                    driver,
-                    unique_id=unique_id,
-                )
-            elif message.startswith("DELETE_BULLETIN|"):
-                parts = message.split("|")
-                if len(parts) < 2:
-                    logger.warning(f"Malformed DELETE_BULLETIN sync message: {message}")
-                    return
-                unique_id = parts[1]
-                delete_bulletin(unique_id, [], driver)
-            elif message.startswith("DELETE_MAIL|"):
-                parts = message.split("|")
-                if len(parts) < 2:
-                    logger.warning(f"Malformed DELETE_MAIL sync message: {message}")
-                    return
-                unique_id = parts[1]
-                logger.info(f"Processing delete mail with unique_id: {unique_id}")
-                recipient_id = get_recipient_id_by_mail(unique_id)
-                delete_mail(unique_id, recipient_id, [], driver)
-            elif message.startswith("CHANNEL|"):
-                parts = message.split("|")
-                if len(parts) < 3:
-                    logger.warning(f"Malformed CHANNEL sync message: {message}")
-                    return
-                channel_name, channel_url = parts[1], parts[2]
-                add_channel(channel_name, channel_url, bbs_nodes=[], driver=None)
-        except (IndexError, ValueError):
-            logger.warning(f"Error parsing sync message: {message}")
+    menu_handler = _get_menu_handler(text, state)
+    if text == "x":
+        handle_help_command(sender_id, driver)
+    elif menu_handler:
+        menu_handler(sender_id, driver)
+    elif command in step_handlers:
+        step_handlers[command](sender_id, message, state["step"], state, driver)
     else:
-        if message_lower.startswith("sm,,"):
-            handle_send_mail_command(sender_id, message_strip, driver, bbs_nodes)
-        elif message_lower.startswith("cm"):
-            handle_check_mail_command(sender_id, driver)
-        elif message_lower.startswith("pb,,"):
-            handle_post_bulletin_command(sender_id, message_strip, driver, bbs_nodes)
-        elif message_lower.startswith("cb,,"):
-            handle_check_bulletin_command(sender_id, message_strip, driver)
-        elif message_lower.startswith("chp,,"):
-            handle_post_channel_command(sender_id, message_strip, driver)
-        elif message_lower.startswith("chl"):
-            handle_list_channels_command(sender_id, driver)
-        else:
-            if state and state["command"] == "MENU":
-                menu_name = state["menu"]
-                if menu_name == "bbs":
-                    handlers = bbs_menu_handlers
-                elif menu_name == "utilities":
-                    handlers = utilities_menu_handlers
-                else:
-                    handlers = main_menu_handlers
-            elif state and state["command"] == "BULLETIN_MENU":
-                handlers = bulletin_menu_handlers
-            elif state and state["command"] == "BULLETIN_ACTION":
-                handlers = board_action_handlers
-            elif state and state["command"] == "JS8CALL_MENU":
-                handle_js8call_steps(sender_id, message, state["step"], driver, state)
-                return
-            elif state and state["command"] == "GROUP_MESSAGES":
-                handle_group_message_selection(
-                    sender_id, message, state["step"], state, driver
-                )
-                return
-            else:
-                handlers = main_menu_handlers
-
-            if message_lower == "x":
-                # Reset to main menu state
-                handle_help_command(sender_id, driver)
-                return
-
-            MENU_COMMANDS = ["MAIN_MENU", "BULLETIN_MENU", "BULLETIN_ACTION", "STATS", "JS8CALL_MENU", "MENU", "CHECK_MAIL", "CHECK_BULLETIN", "CHECK_CHANNEL", "LIST_CHANNELS", "CHANNEL_DIRECTORY"]
-            # Outside a menu, a menu letter is an answer to the current step
-            # (a subject, a short name, a content line), so let the step handle it.
-            if message_lower in handlers and (
-                state is None or state["command"] in MENU_COMMANDS
-            ):
-                if state and state["command"] == "BULLETIN_ACTION":
-                    handlers[message_lower](sender_id, driver, state)
-                else:
-                    handlers[message_lower](sender_id, driver)
-            elif state:
-                command = state["command"]
-                step = state["step"]
-
-                if command == "MAIL":
-                    handle_mail_steps(
-                        sender_id, message, step, state, driver, bbs_nodes
-                    )
-                elif command == "BULLETIN":
-                    handle_bb_steps(sender_id, message, step, state, driver, bbs_nodes)
-                elif command == "STATS":
-                    handle_stats_steps(sender_id, message, step, driver)
-                elif command == "CHANNEL_DIRECTORY":
-                    handle_channel_directory_steps(
-                        sender_id, message, step, state, driver
-                    )
-                elif command == "CHECK_MAIL":
-                    if step == 1:
-                        handle_read_mail_command(sender_id, message, state, driver)
-                    elif step == 2:
-                        handle_delete_mail_confirmation(
-                            sender_id, message, state, driver, bbs_nodes
-                        )
-                elif command == "CHECK_BULLETIN":
-                    if step == 1:
-                        handle_read_bulletin_command(sender_id, message, state, driver)
-                elif command == "CHECK_CHANNEL":
-                    if step == 1:
-                        handle_read_channel_command(sender_id, message, state, driver)
-                elif command == "LIST_CHANNELS":
-                    if step == 1:
-                        handle_read_channel_command(sender_id, message, state, driver)
-                elif command == "BULLETIN_POST":
-                    handle_bb_steps(sender_id, message, 4, state, driver, bbs_nodes)
-                elif command == "BULLETIN_POST_CONTENT":
-                    handle_bb_steps(sender_id, message, 5, state, driver, bbs_nodes)
-                elif command == "BULLETIN_READ":
-                    handle_bb_steps(sender_id, message, 3, state, driver, bbs_nodes)
-                elif command == "JS8CALL_MENU":
-                    handle_js8call_steps(sender_id, message, step, driver, state)
-                elif command == "GROUP_MESSAGES":
-                    handle_group_message_selection(
-                        sender_id, message, step, state, driver
-                    )
-                else:
-                    handle_help_command(sender_id, driver)
-            else:
-                handle_help_command(sender_id, driver)
+        handle_help_command(sender_id, driver)
 
 
 def on_receive(packet, driver):
@@ -370,22 +355,10 @@ def _process_received_packet(packet, driver):
             )  # Truncated content for debug only
 
             bbs_nodes = driver.bbs_nodes
-            is_sync_message = any(
-                message_string.startswith(prefix)
-                for prefix in [
-                    "BULLETIN|",
-                    "MAIL|",
-                    "DELETE_BULLETIN|",
-                    "DELETE_MAIL|",
-                    "CHANNEL|",
-                ]
-            )
-
             if sender_node_id in bbs_nodes:
-                if is_sync_message:
-                    process_message(
-                        sender_id, message_string, driver, is_sync_message=True
-                    )
+                sync_handler = get_sync_handler(message_string)
+                if sync_handler:
+                    apply_sync_message(sync_handler, message_string, driver)
                 else:
                     logger.info("Ignoring non-sync message from known BBS node")
             elif (
@@ -394,9 +367,7 @@ def _process_received_packet(packet, driver):
                 and to_id != 255
                 and to_id == driver.get_my_node_num()
             ):
-                process_message(
-                    sender_id, message_string, driver, is_sync_message=False
-                )
+                process_message(sender_id, message_string, driver)
             else:
                 logger.info("Ignoring message sent to group chat or from unknown node")
     except Exception:
