@@ -118,6 +118,18 @@ def test_upgrade_imports_js8call_history_from_js8call_db(app_dir):
     assert [row[1:4] for row in db_admin.list_ham_messages()] == [("K1ABC", "W2XYZ", "QSL")]
 
 
+def test_upgrade_finds_bulletins_db_in_the_folder_the_bbs_is_started_from(app_dir, mesh, monkeypatch):
+    # The old code opened it relative to the working directory.
+    started_from = app_dir / "started-from"
+    started_from.mkdir()
+    make_main_bulletins_db(started_from / "bulletins.db")
+    monkeypatch.chdir(started_from)
+
+    assert database_core.initialize_database()
+
+    assert [row[2] for row in mesh.get_mail("!0000abcd")] == ["Hello"]
+
+
 def restart():
     """Drops cached connections the way a fresh process would start."""
     database_core.close_db_connection()
