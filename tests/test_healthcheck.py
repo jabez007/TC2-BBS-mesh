@@ -92,3 +92,16 @@ def test_hung_server_becomes_unhealthy(monkeypatch, tmp_path):
     assert check_heartbeat(heartbeat)[0] is True
     monkeypatch.setattr("time.monotonic", lambda: real() + 61)
     assert check_heartbeat(heartbeat)[0] is False
+
+
+def test_heartbeat_from_before_a_reboot_is_replaced_when_startup_fails(tmp_path):
+    # The clock behind the expiry restarts at boot, so an old one can be far ahead.
+    heartbeat = tmp_path / "bbs_heartbeat"
+    heartbeat.write_text(f"{time.monotonic() + 86400}|CONNECTED")
+    unopenable = tmp_path / "not-a-file"
+    unopenable.mkdir()
+
+    start_server(tmp_path, db_path=unopenable).communicate(timeout=10)
+
+    code, output = healthcheck(tmp_path, BBS_HEARTBEAT_PATH=str(heartbeat))
+    assert code == 1, output

@@ -100,6 +100,18 @@ Multi-Mode BBS Engine
         Orchestrates configuration loading and system-wide initialization.
         """
         self.args = init_cli_parser()
+
+        # Heartbeat Setup
+        runtime_dir = os.path.join(os.getcwd(), "run")
+        os.makedirs(runtime_dir, exist_ok=True)
+        self.heartbeat_path = os.environ.get(
+            "BBS_HEARTBEAT_PATH", os.path.join(runtime_dir, "bbs_heartbeat")
+        )
+        # Replaces a file left by a killed server. After a reboot the monotonic
+        # clock restarts, so an old expiry could be hours in the future. This has
+        # to come before anything that can stop the startup.
+        self._write_heartbeat("STARTING")
+
         config_file = self.args.config if self.args.config else "config.ini"
         self.config = initialize_config(config_file)
         merge_config(self.config, self.args)
@@ -147,16 +159,6 @@ Multi-Mode BBS Engine
         if self.heartbeat_interval > max_heartbeat:
             logger.warning(f"Lowering the heartbeat interval from {self.heartbeat_interval}s to {max_heartbeat}s, half the keepalive interval.")
             self.heartbeat_interval = max_heartbeat
-
-        # Heartbeat Setup
-        runtime_dir = os.path.join(os.getcwd(), "run")
-        os.makedirs(runtime_dir, exist_ok=True)
-        self.heartbeat_path = os.environ.get(
-            "BBS_HEARTBEAT_PATH", os.path.join(runtime_dir, "bbs_heartbeat")
-        )
-        # Replaces a file left by a killed server. After a reboot the monotonic
-        # clock restarts, so an old expiry could be hours in the future.
-        self._write_heartbeat("STARTING")
 
         logger.info(
             f"BBS Starting. Watchdog: {self.watchdog_timeout}s, Keepalive: {self.keepalive_interval}s, Heartbeat: {self.heartbeat_interval}s"
