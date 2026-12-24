@@ -213,15 +213,14 @@ def _legacy_db_candidates(db_path):
     """
     Lists pre-refactor database files that may still hold data.
 
-    The old code opened bulletins.db in the working directory, and kept
-    js8call.db beside the application unless [js8call] db_file moved it. In
-    Docker both are beside the database on the config volume.
+    Looks for every old file beside the new database, beside the application,
+    and in the working directory, plus wherever [js8call] db_file points.
     """
     module_dir = Path(__file__).parent.resolve()
     current = Path(db_path).resolve()
 
-    candidates = [d / name for d in (current.parent, module_dir) for name in LEGACY_DB_FILES]
-    candidates.append(Path.cwd() / 'bulletins.db')
+    folders = (current.parent, module_dir, Path.cwd())
+    candidates = [folder / name for folder in folders for name in LEGACY_DB_FILES]
 
     js8_db_file = _read_module_config('js8call', 'db_file')
     if js8_db_file:

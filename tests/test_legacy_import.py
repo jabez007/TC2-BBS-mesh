@@ -118,16 +118,19 @@ def test_upgrade_imports_js8call_history_from_js8call_db(app_dir):
     assert [row[1:4] for row in db_admin.list_ham_messages()] == [("K1ABC", "W2XYZ", "QSL")]
 
 
-def test_upgrade_finds_bulletins_db_in_the_folder_the_bbs_is_started_from(app_dir, mesh, monkeypatch):
-    # The old code opened it relative to the working directory.
+def test_upgrade_finds_old_databases_in_the_folder_the_bbs_is_started_from(app_dir, mesh, monkeypatch):
     started_from = app_dir / "started-from"
     started_from.mkdir()
     make_main_bulletins_db(started_from / "bulletins.db")
+    make_main_js8call_db(started_from / "js8call.db")
     monkeypatch.chdir(started_from)
 
     assert database_core.initialize_database()
 
     assert [row[2] for row in mesh.get_mail("!0000abcd")] == ["Hello"]
+    import db_admin
+
+    assert [row[1:4] for row in db_admin.list_ham_messages()] == [("K1ABC", "W2XYZ", "QSL")]
 
 
 def restart():
