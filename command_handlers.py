@@ -2,6 +2,7 @@ import configparser
 import logging
 import random
 import time
+from collections import Counter
 
 logger = logging.getLogger(__name__)
 
@@ -28,39 +29,32 @@ bbs_menu_items = config['menu']['bbs_menu_items'].split(',')
 utilities_menu_items = config['menu']['utilities_menu_items'].split(',')
 
 
-def build_menu(items, menu_name):
-    menu_str = f"{menu_name}\n"
-    for item in items:
-        if item.strip() == 'Q':
-            menu_str += "[Q]uick Commands\n"
-        elif item.strip() == 'B':
-            if menu_name == "📰BBS Menu📰":
-                menu_str += "[B]ulletins\n"
-            else:
-                menu_str += "[B]BS\n"
-        elif item.strip() == 'U':
-            menu_str += "[U]tilities\n"
-        elif item.strip() == 'X':
-            menu_str += "E[X]IT\n"
-        elif item.strip() == 'M':
-            menu_str += "[M]ail\n"
-        elif item.strip() == 'C':
-            menu_str += "[C]hannel Dir\n"
-        elif item.strip() == 'J':
-            menu_str += "[J]S8CALL\n"
-        elif item.strip() == 'S':
-            menu_str += "[S]tats\n"
-        elif item.strip() == 'F':
-            menu_str += "[F]ortune\n"
-        elif item.strip() == 'W':
-            menu_str += "[W]all of Shame\n"
-    return menu_str
+menu_labels = {
+    'Q': "[Q]uick Commands",
+    'B': "[B]BS",
+    'U': "[U]tilities",
+    'X': "E[X]IT",
+    'M': "[M]ail",
+    'C': "[C]hannel Dir",
+    'J': "[J]S8CALL",
+    'S': "[S]tats",
+    'F': "[F]ortune",
+    'W': "[W]all of Shame",
+}
+# In the BBS menu, B opens the bulletins.
+bbs_menu_labels = {**menu_labels, 'B': "[B]ulletins"}
+
+
+def build_menu(items, menu_name, labels=menu_labels):
+    lines = [labels[item.strip()] for item in items if item.strip() in labels]
+    return "\n".join([menu_name, *lines]) + "\n"
+
 
 def handle_help_command(sender_id, driver, menu_name=None):
     if menu_name:
         update_user_state(sender_id, {'command': 'MENU', 'menu': menu_name, 'step': 1})
         if menu_name == 'bbs':
-            response = build_menu(bbs_menu_items, "📰BBS Menu📰")
+            response = build_menu(bbs_menu_items, "📰BBS Menu📰", bbs_menu_labels)
         elif menu_name == 'utilities':
             response = build_menu(utilities_menu_items, "🛠️Utilities Menu🛠️")
         else:
@@ -121,56 +115,40 @@ def handle_fortune_command(sender_id, driver):
         send_message("An error occurred while generating your fortune. Please try again later.", sender_id, driver)
 
 
+def _node_count_report(nodes):
+    now = int(time.time())
+    last_heard = [node['lastHeard'] for node in nodes if node.get('lastHeard') is not None]
+    lines = ["Total nodes seen:", f"- All time: {len(nodes)}"]
+    for period, seconds in (("Last 24 hours", 86400), ("Last 8 hours", 28800), ("Last hour", 3600)):
+        lines.append(f"- {period}: {sum(heard >= now - seconds for heard in last_heard)}")
+    return "\n".join(lines)
+
+
+def _user_field_report(title, nodes, field):
+    """Counts the nodes for each value of a field in their user info."""
+    counts = Counter(node.get('user', {}).get(field, 'Unknown') for node in nodes)
+    return "\n".join([title, *(f"{value}: {count}" for value, count in counts.items())])
+
+
+stats_reports = {
+    'n': _node_count_report,
+    'h': lambda nodes: _user_field_report("Hardware Models:", nodes, 'hwModel'),
+    'r': lambda nodes: _user_field_report("Roles:", nodes, 'role'),
+}
+
+
 def handle_stats_steps(sender_id, message, step, driver):
-    message = message.lower().strip()
-    if len(message) == 2 and message[1] == 'x':
-        message = message[0]
+    choice = message.lower().strip()
+    if len(choice) == 2 and choice[1] == 'x':
+        choice = choice[0]
 
-    if step == 1:
-        choice = message
-        if choice == 'x':
-            handle_help_command(sender_id, driver)
-            return
-        elif choice == 'n':
-            current_time = int(time.time())
-            timeframes = {
-                "All time": None,
-                "Last 24 hours": 86400,
-                "Last 8 hours": 28800,
-                "Last hour": 3600
-            }
-            total_nodes_summary = []
-            nodes = driver.get_nodes()
-
-            for period, seconds in timeframes.items():
-                if seconds is None:
-                    total_nodes = len(nodes)
-                else:
-                    time_limit = current_time - seconds
-                    total_nodes = sum(1 for node in nodes.values() if node.get('lastHeard') is not None and node['lastHeard'] >= time_limit)
-                total_nodes_summary.append(f"- {period}: {total_nodes}")
-
-            response = "Total nodes seen:\n" + "\n".join(total_nodes_summary)
-            send_message(response, sender_id, driver)
-            handle_stats_command(sender_id, driver)
-        elif choice == 'h':
-            hw_models = {}
-            for node in driver.get_nodes().values():
-                user = node.get('user', {})
-                hw_model = user.get('hwModel', 'Unknown')
-                hw_models[hw_model] = hw_models.get(hw_model, 0) + 1
-            response = "Hardware Models:\n" + "\n".join([f"{model}: {count}" for model, count in hw_models.items()])
-            send_message(response, sender_id, driver)
-            handle_stats_command(sender_id, driver)
-        elif choice == 'r':
-            roles = {}
-            for node in driver.get_nodes().values():
-                user = node.get('user', {})
-                role = user.get('role', 'Unknown')
-                roles[role] = roles.get(role, 0) + 1
-            response = "Roles:\n" + "\n".join([f"{role}: {count}" for role, count in roles.items()])
-            send_message(response, sender_id, driver)
-            handle_stats_command(sender_id, driver)
+    if step != 1:
+        return
+    if choice == 'x':
+        handle_help_command(sender_id, driver)
+    elif choice in stats_reports:
+        send_message(stats_reports[choice](driver.get_nodes().values()), sender_id, driver)
+        handle_stats_command(sender_id, driver)
 
 
 def handle_bb_steps(sender_id, message, step, state, driver, bbs_nodes):
