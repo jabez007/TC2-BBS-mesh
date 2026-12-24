@@ -180,6 +180,47 @@ def initialize_config(config_file: str = None) -> dict[str, Any]:
     }
 
 
+def _open_serial_interface(port: str | None) -> meshtastic.serial_interface.SerialInterface:
+    """Opens the given serial port, or the only one there is if none is given."""
+    if not port:
+        # Auto-detect ports if only one is available to simplify setup for single-radio nodes.
+        ports = [p.device for p in serial.tools.list_ports.comports()]
+        if not ports:
+            raise ValueError("No serial ports detected.")
+        if len(ports) > 1:
+            raise ValueError(
+                f"Multiple serial ports detected: {', '.join(ports)}. Specify one with the 'port' argument."
+            )
+        port = ports[0]
+    return meshtastic.serial_interface.SerialInterface(port)
+
+
+def _enable_tcp_keepalive(sock: socket.socket) -> None:
+    """
+    Turns on TCP Keep-Alive, to prevent WiFi routers or NAT gateways from
+    silently dropping the connection during mesh inactivity.
+    """
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        # Not every platform has these.
+        for option, value in (("TCP_KEEPIDLE", 60), ("TCP_KEEPINTVL", 10), ("TCP_KEEPCNT", 3)):
+            if hasattr(socket, option):
+                sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, option), value)
+        logger.info("TCP Keep-Alive enabled for Meshtastic interface.")
+    except (AttributeError, OSError) as e:
+        logger.debug(f"Could not set TCP Keep-Alive: {e}")
+
+
+def _open_tcp_interface(hostname: str | None) -> meshtastic.tcp_interface.TCPInterface:
+    if not hostname:
+        raise ValueError("Hostname must be specified for TCP interface")
+    interface = meshtastic.tcp_interface.TCPInterface(hostname=hostname)
+    sock = getattr(interface, "socket", None)
+    if sock:
+        _enable_tcp_keepalive(sock)
+    return interface
+
+
 def get_interface(
     system_config: dict[str, Any],
 ) -> meshtastic.stream_interface.StreamInterface:
@@ -196,47 +237,11 @@ def get_interface(
         ValueError: If configuration is incomplete or ambiguous (e.g., multiple ports).
     """
     interface_type = system_config.get("interface_type")
-
     if interface_type == "serial":
-        if system_config["port"]:
-            return meshtastic.serial_interface.SerialInterface(system_config["port"])
-        else:
-            # Auto-detect ports if only one is available to simplify setup for single-radio nodes.
-            ports = list(serial.tools.list_ports.comports())
-            if len(ports) == 1:
-                return meshtastic.serial_interface.SerialInterface(ports[0].device)
-            elif len(ports) > 1:
-                port_list = ", ".join([p.device for p in ports])
-                raise ValueError(
-                    f"Multiple serial ports detected: {port_list}. Specify one with the 'port' argument."
-                )
-            else:
-                raise ValueError("No serial ports detected.")
-    elif interface_type == "tcp":
-        if not system_config["hostname"]:
-            raise ValueError("Hostname must be specified for TCP interface")
-        interface = meshtastic.tcp_interface.TCPInterface(
-            hostname=system_config["hostname"]
-        )
-
-        # TCP Keep-Alive is configured to prevent WiFi routers or NAT gateways 
-        # from silently dropping the connection during mesh inactivity.
-        if hasattr(interface, "socket") and interface.socket:
-            try:
-                sock = interface.socket
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-                if hasattr(socket, "TCP_KEEPIDLE"):
-                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 60)
-                if hasattr(socket, "TCP_KEEPINTVL"):
-                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 10)
-                if hasattr(socket, "TCP_KEEPCNT"):
-                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 3)
-                logger.info("TCP Keep-Alive enabled for Meshtastic interface.")
-            except (AttributeError, OSError) as e:
-                logger.debug(f"Could not set TCP Keep-Alive: {e}")
-        return interface
-    else:
-        raise ValueError("Invalid interface type specified in config file")
+        return _open_serial_interface(system_config["port"])
+    if interface_type == "tcp":
+        return _open_tcp_interface(system_config["hostname"])
+    raise ValueError("Invalid interface type specified in config file")
 
 
 def get_driver(
