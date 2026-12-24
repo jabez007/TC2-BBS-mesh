@@ -7,6 +7,8 @@ hand-written interface would hide the failures these tests are for.
 
 import importlib
 import sys
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -34,6 +36,9 @@ class QuietRadio(MeshInterface):
         self.isConnected.set()
         self.asked = []
         self.on_reply = lambda: None
+
+    def is_stuck(self):
+        return self.queueStatus is not None and self.queueStatus.free <= 0
 
     def _sendToRadioImpl(self, toRadio):
         self.asked.append(toRadio.packet.to)
@@ -67,7 +72,17 @@ def quiet_mesh(monkeypatch, tmp_path):
     app.driver = MeshtasticDriver(radio)
     radio.on_reply = lambda: app._handle_packet({})
 
+    real_sleep = time.sleep
+
     def sleep(seconds):
+        if threading.current_thread() is not threading.main_thread():
+            real_sleep(0.01)  # a keepalive waiting for the radio
+            return
+        # Simulated time passes faster than threads start, so let a keepalive
+        # finish first, unless the radio never takes it.
+        for thread in threading.enumerate():
+            if thread.name == "radio-keepalive" and not radio.is_stuck():
+                thread.join(timeout=5)
         clock.now += seconds
         # The heartbeat has to stay valid until the loop writes the next one.
         healthy, reason = healthcheck.check_heartbeat(app.heartbeat_path)
@@ -84,6 +99,7 @@ def quiet_mesh(monkeypatch, tmp_path):
         return clock.now - start
 
     yield app, radio, run
+    app.driver.close()
     server.shutdown_executor()
     database_core.close_db_connection()
     database_core.set_db_path(None)

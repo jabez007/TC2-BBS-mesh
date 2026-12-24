@@ -2,6 +2,7 @@ import threading
 import time
 import unittest
 
+import pytest
 from meshtastic.mesh_interface import MeshInterface
 from meshtastic.protobuf import mesh_pb2
 
@@ -66,7 +67,7 @@ class MeshtasticDriverLifecycleTests(unittest.TestCase):
         self.assertFalse(interface.closed.is_set(), "driver closed before in-flight call finished")
 
         with self.assertRaises(DriverClosedError):
-            driver.send_keepalive()
+            driver.get_nodes()
 
         interface.allow_send_to_finish.set()
         send_thread.join(timeout=1)
@@ -85,14 +86,47 @@ class MeshtasticDriverLifecycleTests(unittest.TestCase):
             return driver._closing
 
 
-def test_close_releases_a_sender_waiting_for_the_radio():
-    # meshtastic's own interface, because its queue is what waits without a limit.
-    stopped_radio = MeshInterface()
-    stopped_radio.myInfo = mesh_pb2.MyNodeInfo(my_node_num=123)
-    stopped_radio.nodesByNum = {}
-    stopped_radio.isConnected.set()
-    stopped_radio._sendToRadioImpl = lambda _to_radio: None
-    stopped_radio.queueStatus = mesh_pb2.QueueStatus(free=0, maxlen=16)
+@pytest.fixture
+def stopped_radio():
+    """A radio that stopped taking messages, with a full transmit queue.
+
+    This is meshtastic's own interface, because its queue is what waits without
+    a limit.
+    """
+    interface = MeshInterface()
+    interface.myInfo = mesh_pb2.MyNodeInfo(my_node_num=123)
+    interface.nodesByNum = {}
+    interface.isConnected.set()
+    interface._sendToRadioImpl = lambda _to_radio: None
+    interface.queueStatus = mesh_pb2.QueueStatus(free=0, maxlen=16)
+    return interface
+
+
+def test_keepalive_returns_when_a_reply_takes_the_last_free_slot(stopped_radio):
+    stopped_radio.queueStatus.free = 1
+    send_data = stopped_radio.sendData
+    sending = threading.Event()
+
+    def send_data_after_a_reply(*args, **kwargs):
+        # A worker's reply gets in just before the keepalive is queued.
+        stopped_radio.queueStatus.free = 0
+        sending.set()
+        return send_data(*args, **kwargs)
+
+    stopped_radio.sendData = send_data_after_a_reply
+    driver = MeshtasticDriver(stopped_radio)
+
+    keepalive = threading.Thread(target=driver.send_keepalive, daemon=True)
+    keepalive.start()
+    assert sending.wait(timeout=2)
+    keepalive.join(timeout=2)
+    returned = not keepalive.is_alive()
+    driver.close()
+
+    assert returned, "send_keepalive() waited for the radio"
+
+
+def test_close_releases_a_sender_waiting_for_the_radio(stopped_radio):
     driver = MeshtasticDriver(stopped_radio)
     sender = threading.Thread(target=driver.send_text, args=("hello", 456), daemon=True)
     sender.start()

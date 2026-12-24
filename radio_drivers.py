@@ -99,8 +99,8 @@ class BaseRadioDriver(abc.ABC):
         Asks the local radio for a reply, without waiting for it.
 
         The reply arrives as an ordinary received packet, which shows the radio
-        is still answering. Must not transmit over the air or block, and
-        raises when sending would block.
+        is still answering. Must not transmit over the air or block. Raises if
+        the previous keepalive is still waiting to be sent.
         """
         raise NotImplementedError
 
@@ -127,6 +127,7 @@ class MeshtasticDriver(BaseRadioDriver):
         self._active_calls = 0
         self._closing = False
         self._closed = False
+        self._keepalive_thread = None
 
     @contextmanager
     def _driver_call(self):
@@ -206,17 +207,31 @@ class MeshtasticDriver(BaseRadioDriver):
         return None
 
     def send_keepalive(self):
+        # Any send can wait on the radio without a limit, so the caller's thread
+        # must not do it: the server's watchdog runs there. close() releases a
+        # keepalive that is still waiting.
+        if self._keepalive_thread and self._keepalive_thread.is_alive():
+            raise RuntimeError("the radio hasn't accepted the previous keepalive")
+        self._keepalive_thread = threading.Thread(
+            target=self._request_own_metadata, name="radio-keepalive", daemon=True
+        )
+        self._keepalive_thread.start()
+
+    def _request_own_metadata(self):
         # Not interface.getNode(): it waits up to 15 minutes for an answer and
         # then calls sys.exit(), which stops the whole BBS.
-        with self._driver_call() as interface:
-            if self._transmit_queue_full():
-                raise RuntimeError("the radio's transmit queue is full")
-            interface.sendData(
-                admin_pb2.AdminMessage(get_device_metadata_request=True),
-                destinationId=interface.myInfo.my_node_num,
-                portNum=portnums_pb2.PortNum.ADMIN_APP,
-                wantResponse=True,
-            )
+        try:
+            with self._driver_call() as interface:
+                interface.sendData(
+                    admin_pb2.AdminMessage(get_device_metadata_request=True),
+                    destinationId=interface.myInfo.my_node_num,
+                    portNum=portnums_pb2.PortNum.ADMIN_APP,
+                    wantResponse=True,
+                )
+        except DriverClosedError:
+            logger.debug("Radio closed before the keepalive was sent")
+        except Exception as e:
+            logger.warning(f"Keepalive failed: {e}")
 
     def _transmit_queue_full(self):
         """
