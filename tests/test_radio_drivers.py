@@ -1,4 +1,5 @@
-import _thread
+import signal
+import sys
 import threading
 import time
 import unittest
@@ -144,6 +145,12 @@ def test_close_releases_a_sender_waiting_for_the_radio(stopped_radio):
     assert not sender.is_alive(), "the sender is still waiting"
 
 
+def send_stop_signal_soon():
+    # _thread.interrupt_main() wouldn't wake a main thread that is waiting.
+    main_thread = threading.main_thread().ident
+    threading.Timer(0.2, signal.pthread_kill, (main_thread, signal.SIGINT)).start()
+
+
 def test_radio_closes_after_an_interrupted_close():
     # A stop signal can interrupt the close that ends a session. shutdown() then
     # closes the driver again.
@@ -152,7 +159,7 @@ def test_radio_closes_after_an_interrupted_close():
     sender = threading.Thread(target=driver.send_text, args=("hello", "!peer"), daemon=True)
     sender.start()
     assert interface.started_send.wait(timeout=1)
-    threading.Timer(0.2, _thread.interrupt_main).start()
+    send_stop_signal_soon()
     with pytest.raises(KeyboardInterrupt):
         driver.close()
 
@@ -165,6 +172,80 @@ def test_radio_closes_after_an_interrupted_close():
 
     assert not closer.is_alive(), "the second close() is still waiting"
     assert interface.close_calls == 1
+
+
+def interrupt_close(driver, line_number):
+    """
+    Calls close() and interrupts it at the given line, counting the lines this
+    thread runs in radio_drivers.py. Returns False if close() finished first.
+    """
+    lines_left = line_number
+
+    def trace(frame, event, _arg):
+        nonlocal lines_left
+        if frame.f_globals.get("__name__") != "radio_drivers":
+            return None
+        if event == "line":
+            lines_left -= 1
+            if lines_left == 0:
+                raise KeyboardInterrupt
+        return trace
+
+    previous_trace = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        driver.close()
+    except KeyboardInterrupt:
+        return True
+    finally:
+        sys.settrace(previous_trace)
+    return False
+
+
+def test_radio_closes_once_wherever_a_stop_signal_lands():
+    line_number = 1
+    while True:
+        interface = BlockingInterface()
+        driver = MeshtasticDriver(interface)
+        interrupted = interrupt_close(driver, line_number)
+        closer = threading.Thread(target=driver.close, daemon=True)
+        closer.start()
+        closer.join(timeout=2)
+
+        assert not closer.is_alive(), f"interrupted at line {line_number}: the next close() is stuck"
+        assert interface.close_calls == 1, f"interrupted at line {line_number}"
+        with pytest.raises(DriverClosedError):
+            driver.get_nodes()
+        if not interrupted:
+            break
+        line_number += 1
+    assert line_number > 1, "close() was never interrupted"
+
+
+def test_bbs_can_stop_while_the_radio_library_hangs(monkeypatch):
+    monkeypatch.setattr(MeshtasticDriver, "REPEAT_CLOSE_TIMEOUT", 0.2)
+    interface = BlockingInterface()
+    library_returns = threading.Event()
+    closing = threading.Event()
+
+    def hang():
+        closing.set()
+        library_returns.wait(timeout=10)
+
+    interface.close = hang
+    driver = MeshtasticDriver(interface)
+    send_stop_signal_soon()
+    with pytest.raises(KeyboardInterrupt):
+        driver.close()
+    assert closing.is_set()
+
+    closer = threading.Thread(target=driver.close, daemon=True)
+    closer.start()
+    closer.join(timeout=2)
+    stuck = closer.is_alive()
+    library_returns.set()
+
+    assert not stuck, "the second close() waited for the library"
 
 
 if __name__ == "__main__":

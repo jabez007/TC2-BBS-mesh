@@ -1,5 +1,7 @@
+import _thread
 import abc
 import logging
+import queue
 import threading
 from contextlib import contextmanager
 
@@ -111,6 +113,10 @@ class MeshtasticDriver(BaseRadioDriver):
     interface to Meshtastic-specific method calls.
     """
 
+    # Seconds a repeated close() waits for the first one. Docker kills the BBS
+    # 10 seconds after asking it to stop.
+    REPEAT_CLOSE_TIMEOUT = 5
+
     def __init__(self, interface, bbs_nodes=None, allowed_nodes=None):
         """
         Initializes the driver with an active Meshtastic interface.
@@ -126,7 +132,6 @@ class MeshtasticDriver(BaseRadioDriver):
         self._lifecycle = threading.Condition()
         self._active_calls = 0
         self._closing = False  # set for good by the first close(): no new calls
-        self._close_claimed = False  # one close() is closing the interface
         self._closed = False
         self._keepalive_thread = None
 
@@ -252,27 +257,55 @@ class MeshtasticDriver(BaseRadioDriver):
             self.interface.queueStatus = None  # the library then assumes there is space
 
     def close(self):
-        with self._lifecycle:
-            self._closing = True
-            while self._active_calls > 0:
-                self._drop_unsent_messages()
-                self._lifecycle.wait(timeout=0.5)
+        """
+        Closes the radio once, after the driver calls in progress finish.
 
-            # A stop signal can interrupt the wait above, and then shutdown()
-            # calls close() again. So claim the close only after the wait.
-            if self._close_claimed:
-                while not self._closed:
-                    self._lifecycle.wait()
-                return None
-            self._close_claimed = True
+        A stop signal can interrupt this at any point, and then shutdown() calls
+        it again. Python raises the signal's exception only in the main thread,
+        so the work runs in its own thread, where nothing can cut it short.
 
+        threading.Thread and Condition aren't safe here. An interruption inside
+        them can leave their locks held. These calls have no such gap.
+        """
+        finished = queue.SimpleQueue()
+        _thread.start_new_thread(self._close_once, (finished,))
+        finished.get()
+
+    def _close_once(self, finished):
+        try:
+            if self._claim_close():
+                self._close_interface()
+        finally:
+            finished.put(None)
+
+    def _close_interface(self):
         try:
             self._drop_unsent_messages()
-            return self.interface.close()
+            self.interface.close()
+        except Exception:
+            logger.exception("Error closing the radio")
         finally:
             with self._lifecycle:
                 self._closed = True
                 self._lifecycle.notify_all()
+
+    def _claim_close(self):
+        """
+        Returns True to the one close that has to close the interface, once no
+        driver call is using it. Any other close waits for that one.
+        """
+        with self._lifecycle:
+            if self._closing:
+                # The library can hang while it closes, and the BBS still has to stop.
+                if not self._lifecycle.wait_for(lambda: self._closed, self.REPEAT_CLOSE_TIMEOUT):
+                    logger.warning("The radio is still closing. Continuing without it.")
+                return False
+
+            self._closing = True
+            while self._active_calls > 0:
+                self._drop_unsent_messages()
+                self._lifecycle.wait(timeout=0.5)
+            return True
 
 
 class MeshCoreStubDriver(BaseRadioDriver):
