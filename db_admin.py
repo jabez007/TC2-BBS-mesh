@@ -1,3 +1,5 @@
+import argparse
+import configparser
 import os
 import logging
 import sqlite3
@@ -5,7 +7,10 @@ import sys
 import subprocess
 import shutil
 
-from database_core import get_db_connection, initialize_database, close_db_connection
+from database_core import (
+    close_db_connection, get_db_connection, get_db_path,
+    initialize_database, set_db_path_from_config
+)
 
 logger = logging.getLogger(__name__)
 
@@ -197,6 +202,7 @@ EXIT_CHOICE = "9"
 
 
 def display_menu():
+    print(f"Database: {get_db_path()}")
     print("Menu:")
     for number, (label, _action) in menu_choices.items():
         print(f"{number}. {label}")
@@ -276,7 +282,24 @@ def print_separator():
     print_bold("========================")
 
 
-def main():
+def select_database(argv):
+    """Picks the database the way server.py does, from --config or ./config.ini."""
+    parser = argparse.ArgumentParser(description="TC²-BBS database administrator")
+    parser.add_argument("--config", "-c", help="The config file that the server uses (default: config.ini)")
+    args = parser.parse_args(argv)
+
+    config = configparser.ConfigParser()
+    try:
+        loaded = config.read(args.config or "config.ini")
+    except configparser.Error as e:
+        parser.error(f"can't read the config file: {e}")
+    if args.config and not loaded:
+        parser.error(f"can't open the config file {args.config}")
+    set_db_path_from_config(config)
+
+
+def main(argv=None):
+    select_database(argv)
     display_banner()
     try:
         if not initialize_database():

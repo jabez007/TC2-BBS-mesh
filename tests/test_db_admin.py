@@ -1,5 +1,7 @@
 """The database administrator's menu, driven through its prompts."""
 
+import re
+
 import pytest
 
 import database_core
@@ -28,7 +30,7 @@ def admin(monkeypatch, tmp_path, capsys):
     def run(*answers):
         remaining = iter(answers)
         monkeypatch.setattr("builtins.input", lambda _prompt: next(remaining))
-        db_admin.main()
+        db_admin.main([])
         assert list(remaining) == []
         return capsys.readouterr().out
 
@@ -96,10 +98,49 @@ def test_unknown_choice_asks_again(admin):
     assert output.count("Invalid choice. Please try again.") == 2
 
 
+def write_config(path, db_path):
+    path.write_text(f"[database]\ndb_path = {db_path}\n", encoding="utf-8")
+
+
+def opened_database(monkeypatch, capsys, *args):
+    """Starts db_admin, exits from its menu, and returns the database path it showed."""
+    monkeypatch.setattr(db_admin, "clear_screen", lambda: None)
+    monkeypatch.setattr("builtins.input", lambda _prompt: db_admin.EXIT_CHOICE)
+    try:
+        db_admin.main(list(args))
+    finally:
+        database_core.set_db_path(None)
+    return re.search("^Database: (.*)$", capsys.readouterr().out, re.MULTILINE)[1]
+
+
+def test_config_option_opens_the_database_that_file_names(monkeypatch, tmp_path, capsys):
+    write_config(tmp_path / "site.ini", tmp_path / "site.db")
+
+    assert opened_database(monkeypatch, capsys, "--config", str(tmp_path / "site.ini")) == str(tmp_path / "site.db")
+    assert (tmp_path / "site.db").exists()
+
+
+def test_config_in_the_working_directory_is_used_like_in_the_server(monkeypatch, tmp_path, capsys):
+    write_config(tmp_path / "config.ini", tmp_path / "local.db")
+    monkeypatch.chdir(tmp_path)
+
+    assert opened_database(monkeypatch, capsys) == str(tmp_path / "local.db")
+
+
+def test_missing_config_file_opens_no_database(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(db_admin, "initialize_database", lambda: pytest.fail("opened a database"))
+
+    with pytest.raises(SystemExit) as stopped:
+        db_admin.main(["--config", str(tmp_path / "typo.ini")])
+
+    assert stopped.value.code != 0
+    assert "typo.ini" in capsys.readouterr().err
+
+
 def test_admin_exits_with_an_error_when_the_database_cannot_open(monkeypatch):
     monkeypatch.setattr(db_admin, "initialize_database", lambda: False)
 
     with pytest.raises(SystemExit) as stopped:
-        db_admin.main()
+        db_admin.main([])
 
     assert stopped.value.code == 1

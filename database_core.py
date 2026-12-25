@@ -27,6 +27,21 @@ def set_db_path(path):
     _custom_db_path = path
     close_db_connection()
 
+def set_db_path_from_config(config):
+    """
+    Uses the database that a config file names in [database] db_path, if any.
+
+    The server and db_admin both call this, so that they open the same database
+    when they are given the same config file.
+
+    Args:
+        config (configparser.ConfigParser): The loaded config file.
+    """
+    db_path = config.get('database', 'db_path', fallback=None)
+    if db_path:
+        set_db_path(db_path)
+
+
 def _read_module_config(section, option):
     """Reads one option from the config.ini beside this module, or None."""
     config_file = Path(__file__).parent.resolve() / 'config.ini'

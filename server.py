@@ -23,7 +23,7 @@ import time
 from pubsub import pub
 
 from config_init import get_driver, init_cli_parser, initialize_config, merge_config
-from database_core import get_db_path, initialize_database, set_db_path
+from database_core import get_db_path, initialize_database, set_db_path_from_config
 from js8call_integration import JS8CallClient
 from message_processing import init_executor, on_receive, shutdown_executor
 
@@ -133,9 +133,7 @@ Multi-Mode BBS Engine
         merge_config(self.config, self.args)
 
         # Database Setup
-        db_config_path = self.config["config"].get("database", "db_path", fallback=None)
-        if db_config_path:
-            set_db_path(db_config_path)
+        set_db_path_from_config(self.config["config"])
         if not initialize_database():
             # Every command needs the database, so running without it only
             # fails each request. Exiting lets the supervisor surface the error.
