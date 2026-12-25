@@ -113,10 +113,6 @@ class MeshtasticDriver(BaseRadioDriver):
     interface to Meshtastic-specific method calls.
     """
 
-    # Seconds a repeated close() waits for the first one. Docker kills the BBS
-    # 10 seconds after asking it to stop.
-    REPEAT_CLOSE_TIMEOUT = 5
-
     def __init__(self, interface, bbs_nodes=None, allowed_nodes=None):
         """
         Initializes the driver with an active Meshtastic interface.
@@ -259,6 +255,7 @@ class MeshtasticDriver(BaseRadioDriver):
     def close(self):
         """
         Closes the radio once, after the driver calls in progress finish.
+        This waits for as long as the radio library takes, even forever.
 
         A stop signal can interrupt this at any point, and then shutdown() calls
         it again. Python raises the signal's exception only in the main thread,
@@ -296,9 +293,7 @@ class MeshtasticDriver(BaseRadioDriver):
         """
         with self._lifecycle:
             if self._closing:
-                # The library can hang while it closes, and the BBS still has to stop.
-                if not self._lifecycle.wait_for(lambda: self._closed, self.REPEAT_CLOSE_TIMEOUT):
-                    logger.warning("The radio is still closing. Continuing without it.")
+                self._lifecycle.wait_for(lambda: self._closed)
                 return False
 
             self._closing = True

@@ -228,32 +228,5 @@ def test_radio_closes_once_wherever_a_stop_signal_lands():
     assert line_number > 1, "close() was never interrupted"
 
 
-@needs_pthread_kill
-def test_bbs_can_stop_while_the_radio_library_hangs(monkeypatch):
-    monkeypatch.setattr(MeshtasticDriver, "REPEAT_CLOSE_TIMEOUT", 0.2)
-    interface = BlockingInterface()
-    library_returns = threading.Event()
-    closing = threading.Event()
-
-    def hang():
-        closing.set()
-        library_returns.wait(timeout=10)
-
-    interface.close = hang
-    driver = MeshtasticDriver(interface)
-    send_stop_signal_soon()
-    with pytest.raises(KeyboardInterrupt):
-        driver.close()
-    assert closing.is_set()
-
-    closer = threading.Thread(target=driver.close, daemon=True)
-    closer.start()
-    closer.join(timeout=2)
-    stuck = closer.is_alive()
-    library_returns.set()
-
-    assert not stuck, "the second close() waited for the library"
-
-
 if __name__ == "__main__":
     unittest.main()

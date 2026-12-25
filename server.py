@@ -10,6 +10,7 @@ A modular Multi-Mode BBS Server. Orchestrates radio drivers,
 database operations, and third-party integrations (JS8Call).
 """
 
+import _thread
 import contextlib
 import logging
 import os
@@ -61,10 +62,16 @@ class BBSApp:
     Manages hardware lifecycle, monitoring, and integration threads.
     """
 
-    def __init__(self):
+    def __init__(self, stop_timeout=None):
         """
         Initializes the application state and synchronization primitives.
+
+        Args:
+            stop_timeout (int, optional): Seconds after a stop signal until the
+                process exits, finished or not. Without it, a stuck radio can
+                keep the process running.
         """
+        self.stop_timeout = stop_timeout
         self.config = None
         self.args = None
         self.driver = None
@@ -347,11 +354,25 @@ Multi-Mode BBS Engine
             with self.js8_thread_lock:
                 self.js8call_client.close(lock=None)
 
-        if self.heartbeat_path and os.path.exists(self.heartbeat_path):
-            try:
+        self._remove_heartbeat()
+
+    def _remove_heartbeat(self):
+        if self.heartbeat_path:
+            with contextlib.suppress(OSError):
                 os.remove(self.heartbeat_path)
-            except OSError:
-                pass
+
+    def _exit_if_stuck(self):
+        """
+        Ends the process if it is still running when the stop timeout is up.
+
+        The radio library can wait on a stuck radio without a limit, in its
+        close(), in a message worker, or in a timer that Python waits for before
+        it exits. Nothing else ends those waits.
+        """
+        time.sleep(self.stop_timeout)
+        self._remove_heartbeat()
+        logger.error(f"Still stopping after {self.stop_timeout}s. Exiting without waiting for the radio.")
+        os._exit(1)
 
     def _handle_stop_signal(self, signum, frame):
         """
@@ -359,14 +380,17 @@ Multi-Mode BBS Engine
         Clearing running first skips the reconnect delay, and raising
         KeyboardInterrupt unwinds the main thread into shutdown().
         Later stop signals are ignored so a second Ctrl-C can't cut
-        shutdown() short. Docker still sends SIGKILL if it hangs.
+        shutdown() short. If it hangs, _exit_if_stuck() ends the process.
 
         This must not log or print. The signal can arrive while the main thread
         is writing a log line, and then a second write raises an error in here.
+        For the same reason it can't use threading.Thread, which takes locks.
         """
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         self.running = False
+        if self.stop_timeout:
+            _thread.start_new_thread(self._exit_if_stuck, ())
         raise KeyboardInterrupt(signal.Signals(signum).name)
 
     def run(self):
@@ -435,5 +459,5 @@ Multi-Mode BBS Engine
 
 
 if __name__ == "__main__":
-    app = BBSApp()
+    app = BBSApp(stop_timeout=8)  # Docker kills the BBS after 10 seconds
     app.run()

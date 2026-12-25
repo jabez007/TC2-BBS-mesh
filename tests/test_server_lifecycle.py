@@ -188,6 +188,78 @@ def test_second_stop_signal_does_not_interrupt_shutdown(server, monkeypatch, tmp
     assert not heartbeat.exists()
 
 
+# Runs server.py with a radio library that gets stuck. Sleeps are 10 times
+# shorter, to keep the test fast.
+STUCK_RADIO_SERVER = """
+import runpy, sys, threading, time
+
+import config_init
+from radio_drivers import MeshtasticDriver
+
+real_sleep = time.sleep
+time.sleep = lambda seconds: real_sleep(seconds / 10)
+server_path, stuck_in = sys.argv[1:]
+sys.argv = [server_path]
+
+
+class Radio:
+    nodes = {}
+    queue = {}
+    queueStatus = None
+    isConnected = stuck_in != "cleanup"
+
+    def close(self):
+        open("closing", "w").close()
+        threading.Event().wait()
+
+
+def get_driver(config):
+    if stuck_in == "timer":
+        # The library's heartbeat timer. Python waits for it before it exits.
+        Radio.close = lambda self: None
+        threading.Timer(60, print).start()
+    return MeshtasticDriver(Radio()), Radio()
+
+
+config_init.get_driver = get_driver
+runpy.run_path(server_path, run_name="__main__")
+"""
+
+
+@pytest.mark.parametrize(
+    ("stuck_in", "stop_when"),
+    [("close", "bbs_heartbeat"), ("cleanup", "closing"), ("timer", "bbs_heartbeat")],
+)
+def test_server_stops_while_the_radio_library_is_stuck(tmp_path, stuck_in, stop_when):
+    write_config(tmp_path / "config.ini", f"[database]\ndb_path = {tmp_path / 'bbs.db'}\n")
+    heartbeat = tmp_path / "bbs_heartbeat"
+    proc = subprocess.Popen(
+        [sys.executable, "-c", STUCK_RADIO_SERVER, str(SERVER), stuck_in],
+        cwd=tmp_path,
+        env=dict(os.environ, BBS_HEARTBEAT_PATH=str(heartbeat), PYTHONPATH=str(SERVER.parent)),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        assert wait_for((tmp_path / stop_when).exists), "the server never got to that point"
+        if stop_when == "bbs_heartbeat":
+            assert wait_for(lambda: "CONNECTED" in heartbeat.read_text())
+        proc.send_signal(signal.SIGTERM)
+        output, _ = proc.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        output, _ = proc.communicate()
+        pytest.fail(f"the server kept running:\n{output}")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+
+    assert "Exiting without" in output
+    assert not heartbeat.exists()
+
+
 def test_server_exits_with_an_error_when_the_database_cannot_open(tmp_path):
     # A directory can't be opened as a SQLite file.
     unopenable = tmp_path / "not-a-file"
