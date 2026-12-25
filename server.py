@@ -114,7 +114,14 @@ Multi-Mode BBS Engine
         self.heartbeat_path = os.environ.get("BBS_HEARTBEAT_PATH")
         if self.heartbeat_path is None:
             runtime_dir = os.path.join(os.getcwd(), "run")
-            os.makedirs(runtime_dir, exist_ok=True)
+            try:
+                os.makedirs(runtime_dir, exist_ok=True)
+            except OSError as e:
+                # Only the healthcheck needs the file, so the BBS can run without it.
+                logger.warning(
+                    f"Can't create the folder for the heartbeat file, so the healthcheck will fail: {e}. "
+                    "Set BBS_HEARTBEAT_PATH to a file the BBS can write."
+                )
             self.heartbeat_path = os.path.join(runtime_dir, "bbs_heartbeat")
         # Replaces a file left by a killed server. After a reboot the monotonic
         # clock restarts, so an old expiry could be hours in the future. This has

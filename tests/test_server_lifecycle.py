@@ -319,6 +319,18 @@ def test_startup_needs_no_run_folder_when_the_heartbeat_goes_elsewhere(server, m
     assert (tmp_path / "bbs_heartbeat").exists()
 
 
+def test_server_starts_when_the_run_folder_cannot_be_created(server, monkeypatch, tmp_path, caplog):
+    monkeypatch.delenv("BBS_HEARTBEAT_PATH", raising=False)
+    monkeypatch.setattr(sys, "argv", ["server.py"])
+    # A file with that name blocks the folder, as a read-only folder would.
+    (tmp_path / "run").touch()
+
+    app = server.BBSApp()
+    app._setup_config()
+
+    assert "Set BBS_HEARTBEAT_PATH" in caplog.text
+
+
 def test_failed_heartbeats_leave_no_files_behind(server, tmp_path):
     app = server.BBSApp()
     # A folder at the heartbeat path can't be replaced with a file.
