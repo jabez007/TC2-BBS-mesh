@@ -1,6 +1,7 @@
 """The database administrator's menu, driven through its prompts."""
 
 import re
+from pathlib import Path
 
 import pytest
 
@@ -125,6 +126,23 @@ def test_config_in_the_working_directory_is_used_like_in_the_server(monkeypatch,
     monkeypatch.chdir(tmp_path)
 
     assert opened_database(monkeypatch, capsys) == str(tmp_path / "local.db")
+
+
+def test_menu_keeps_showing_the_open_database_when_the_config_changes(monkeypatch, capsys):
+    monkeypatch.setattr(db_admin, "clear_screen", lambda: None)
+    project = Path(database_core.__file__).parent
+
+    def answers():
+        write_config(project / "config.ini", project / "other.db")
+        yield "1"
+        yield db_admin.EXIT_CHOICE
+
+    remaining = answers()
+    monkeypatch.setattr("builtins.input", lambda _prompt: next(remaining))
+    db_admin.main([])
+
+    shown = re.findall("^Database: (.*)$", capsys.readouterr().out, re.MULTILINE)
+    assert shown == [str(project / "bbs.db")] * 2
 
 
 def test_missing_config_file_opens_no_database(monkeypatch, tmp_path, capsys):

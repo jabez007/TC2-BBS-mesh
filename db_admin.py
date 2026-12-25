@@ -9,7 +9,7 @@ import shutil
 
 from database_core import (
     close_db_connection, get_db_connection, get_db_path,
-    initialize_database, set_db_path_from_config
+    initialize_database, set_db_path, set_db_path_from_config
 )
 
 logger = logging.getLogger(__name__)
@@ -296,6 +296,8 @@ def select_database(argv):
     if args.config and not loaded:
         parser.error(f"can't open the config file {args.config}")
     set_db_path_from_config(config)
+    # Keep this path, so the menu shows the open database even if a config file changes.
+    set_db_path(get_db_path())
 
 
 def main(argv=None):

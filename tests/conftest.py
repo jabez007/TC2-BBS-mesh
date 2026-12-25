@@ -21,6 +21,7 @@ def empty_project_folder(monkeypatch, tmp_path_factory):
     folder = tmp_path_factory.mktemp("project")
     monkeypatch.chdir(folder)
     monkeypatch.setattr("database_core.__file__", str(folder / "database_core.py"))
+    monkeypatch.setattr("database_core._custom_db_path", None)
     monkeypatch.delenv("BBS_DB_PATH", raising=False)
 
 
