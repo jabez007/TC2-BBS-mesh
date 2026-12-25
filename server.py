@@ -10,6 +10,7 @@ A modular Multi-Mode BBS Server. Orchestrates radio drivers,
 database operations, and third-party integrations (JS8Call).
 """
 
+import contextlib
 import logging
 import os
 import signal
@@ -197,16 +198,21 @@ Multi-Mode BBS Engine
         content = f"{expires_at}|{status}"
         dir_name = os.path.dirname(self.heartbeat_path)
         base_name = os.path.basename(self.heartbeat_path)
+        temp_path = None
 
         try:
             with tempfile.NamedTemporaryFile(
                 "w", dir=dir_name, prefix=f".{base_name}", delete=False
             ) as tf:
-                tf.write(content)
                 temp_path = tf.name
+                tf.write(content)
             os.replace(temp_path, self.heartbeat_path)
         except OSError as e:
             logger.debug(f"Heartbeat write failed: {e}")
+        finally:
+            if temp_path:
+                with contextlib.suppress(OSError):  # already moved, after a good write
+                    os.remove(temp_path)
 
     def _handle_packet(self, packet):
         """

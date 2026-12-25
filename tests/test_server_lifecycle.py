@@ -204,6 +204,34 @@ def test_server_exits_with_an_error_when_the_database_cannot_open(tmp_path):
     assert str(unopenable) in output
 
 
+def test_failed_heartbeats_leave_no_files_behind(server, tmp_path):
+    app = server.BBSApp()
+    # A folder at the heartbeat path can't be replaced with a file.
+    heartbeat = tmp_path / "health" / "bbs_heartbeat"
+    heartbeat.mkdir(parents=True)
+    app.heartbeat_path = str(heartbeat)
+
+    app._write_heartbeat("CONNECTED")
+
+    assert list(heartbeat.parent.iterdir()) == [heartbeat]
+
+
+def test_heartbeat_cut_short_by_a_stop_signal_leaves_no_file_behind(server, monkeypatch, tmp_path):
+    app = server.BBSApp()
+    health = tmp_path / "health"
+    health.mkdir()
+    app.heartbeat_path = str(health / "bbs_heartbeat")
+
+    def stop_signal(*_args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(server.os, "replace", stop_signal)
+    with pytest.raises(KeyboardInterrupt):
+        app._write_heartbeat("CONNECTED")
+
+    assert list(health.iterdir()) == []
+
+
 def test_stop_signal_during_cleanup_still_closes_the_radio(server, monkeypatch, tmp_path, restore_signal_handlers):
     config_file = tmp_path / "bbs.ini"
     write_config(config_file, f"[database]\ndb_path = {tmp_path / 'bbs.db'}\n")
