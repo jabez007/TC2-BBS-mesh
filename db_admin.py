@@ -124,6 +124,8 @@ def _delete_records(table_name, record_type, id_list_str):
             valid_ids.append(rid)
         else:
             invalid_ids.append(rid)
+    # Count an ID once, even if it was typed twice or with leading zeros.
+    valid_ids = list(dict.fromkeys(rid.lstrip("0") or "0" for rid in valid_ids))
 
     if invalid_ids:
         print_bold(f"Skipping invalid (non-numeric) IDs: {', '.join(invalid_ids)}")

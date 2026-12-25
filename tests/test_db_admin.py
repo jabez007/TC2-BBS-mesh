@@ -60,6 +60,21 @@ def test_each_delete_choice_removes_only_its_own_records(admin, list_choice, del
     assert [n for _, _, _, n in RECORDS if n in output] == [none]
 
 
+@pytest.mark.parametrize("ids", ["1,1", "1,01"])
+def test_repeated_id_is_not_reported_as_missing(admin, ids):
+    output = admin("7", ids, "9")
+
+    assert "Successfully deleted 1 mesh channel(s)." in output
+    assert "not found" not in output
+
+
+def test_unknown_ids_are_reported_once_each(admin):
+    output = admin("7", "1,8,9,9", "9")
+
+    assert "Successfully deleted 1 mesh channel(s)." in output
+    assert "2 ID(s) were not found" in output
+
+
 def test_menu_lists_every_choice(admin):
     assert (
         "Menu:\n"
