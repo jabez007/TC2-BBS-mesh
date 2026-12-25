@@ -145,12 +145,18 @@ def test_close_releases_a_sender_waiting_for_the_radio(stopped_radio):
     assert not sender.is_alive(), "the sender is still waiting"
 
 
+needs_pthread_kill = pytest.mark.skipif(
+    not hasattr(signal, "pthread_kill"), reason="Windows has no signal.pthread_kill"
+)
+
+
 def send_stop_signal_soon():
     # _thread.interrupt_main() wouldn't wake a main thread that is waiting.
     main_thread = threading.main_thread().ident
     threading.Timer(0.2, signal.pthread_kill, (main_thread, signal.SIGINT)).start()
 
 
+@needs_pthread_kill
 def test_radio_closes_after_an_interrupted_close():
     # A stop signal can interrupt the close that ends a session. shutdown() then
     # closes the driver again.
@@ -222,6 +228,7 @@ def test_radio_closes_once_wherever_a_stop_signal_lands():
     assert line_number > 1, "close() was never interrupted"
 
 
+@needs_pthread_kill
 def test_bbs_can_stop_while_the_radio_library_hangs(monkeypatch):
     monkeypatch.setattr(MeshtasticDriver, "REPEAT_CLOSE_TIMEOUT", 0.2)
     interface = BlockingInterface()
