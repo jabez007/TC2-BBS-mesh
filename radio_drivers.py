@@ -195,8 +195,8 @@ class MeshtasticDriver(BaseRadioDriver):
         return None
 
     def get_my_node_id(self):
-        with self._driver_call() as interface:
-            return interface.myInfo.my_node_id
+        # The radio only reports its number. Meshtastic derives the ID from it.
+        return f"!{self.get_my_node_num():08x}"
 
     def get_my_node_num(self):
         with self._driver_call() as interface:

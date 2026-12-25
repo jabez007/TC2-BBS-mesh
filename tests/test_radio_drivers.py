@@ -13,7 +13,6 @@ from radio_drivers import DriverClosedError, MeshtasticDriver
 
 
 class FakeMyInfo:
-    my_node_id = "!local"
     my_node_num = 123
 
 
@@ -40,6 +39,13 @@ class BlockingInterface:
         self.close_calls += 1
         self.closed.set()
         return True
+
+
+def test_node_id_comes_from_the_number_the_radio_reports():
+    interface = BlockingInterface()
+    interface.myInfo = mesh_pb2.MyNodeInfo(my_node_num=0xB005)
+
+    assert MeshtasticDriver(interface).get_my_node_id() == "!0000b005"
 
 
 class MeshtasticDriverLifecycleTests(unittest.TestCase):

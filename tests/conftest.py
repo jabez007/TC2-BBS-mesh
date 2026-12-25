@@ -31,7 +31,6 @@ RECIPIENT_ID = "!0000abcd"
 PEER_NUM = 0xBEEF
 PEER_ID = "!0000beef"
 BBS_NUM = 0xB005
-BBS_ID = "!0000b005"
 BROADCAST = 0xFFFFFFFF
 
 NODES = {
@@ -59,7 +58,7 @@ class FakeMeshtasticInterface:
 
     def __init__(self, nodes):
         self.nodes = nodes
-        self.myInfo = SimpleNamespace(my_node_num=BBS_NUM, my_node_id=BBS_ID)
+        self.myInfo = SimpleNamespace(my_node_num=BBS_NUM)
         self.sent = []
 
     def sendText(self, text, destinationId, wantAck, wantResponse):
