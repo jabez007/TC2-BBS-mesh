@@ -281,6 +281,18 @@ def test_server_exits_with_an_error_when_the_database_cannot_open(tmp_path):
     assert str(unopenable) in output
 
 
+def test_startup_needs_no_run_folder_when_the_heartbeat_goes_elsewhere(server, monkeypatch, tmp_path):
+    monkeypatch.setenv("BBS_HEARTBEAT_PATH", str(tmp_path / "bbs_heartbeat"))
+    monkeypatch.setattr(sys, "argv", ["server.py", "--config", str(tmp_path / "config.ini")])
+    # A file with that name blocks the folder, as a read-only folder would.
+    (tmp_path / "run").touch()
+
+    app = server.BBSApp()
+    app._setup_config()
+
+    assert (tmp_path / "bbs_heartbeat").exists()
+
+
 def test_failed_heartbeats_leave_no_files_behind(server, tmp_path):
     app = server.BBSApp()
     # A folder at the heartbeat path can't be replaced with a file.

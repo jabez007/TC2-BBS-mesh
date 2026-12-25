@@ -110,11 +110,11 @@ Multi-Mode BBS Engine
         self.args = init_cli_parser()
 
         # Heartbeat Setup
-        runtime_dir = os.path.join(os.getcwd(), "run")
-        os.makedirs(runtime_dir, exist_ok=True)
-        self.heartbeat_path = os.environ.get(
-            "BBS_HEARTBEAT_PATH", os.path.join(runtime_dir, "bbs_heartbeat")
-        )
+        self.heartbeat_path = os.environ.get("BBS_HEARTBEAT_PATH")
+        if self.heartbeat_path is None:
+            runtime_dir = os.path.join(os.getcwd(), "run")
+            os.makedirs(runtime_dir, exist_ok=True)
+            self.heartbeat_path = os.path.join(runtime_dir, "bbs_heartbeat")
         # Replaces a file left by a killed server. After a reboot the monotonic
         # clock restarts, so an old expiry could be hours in the future. This has
         # to come before anything that can stop the startup.
