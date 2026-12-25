@@ -32,8 +32,11 @@ def parse_choice(message):
     "r" and "1x" means "1". Use this only for choices, because an "x" at the
     end of typed text belongs there.
     """
-    choice = message.lower().strip()
-    return choice[0] if len(choice) == 2 and choice[1] == 'x' else choice
+    choice = message.strip()
+    # Before lower(), which turns the single letter İ into two characters.
+    if len(choice) == 2 and choice[1] in 'xX':
+        choice = choice[0]
+    return choice.lower()
 
 
 def send_message(message, destination, driver):

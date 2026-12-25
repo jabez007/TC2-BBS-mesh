@@ -123,13 +123,15 @@ def test_mail_reaches_a_two_letter_name_that_ends_in_x(bbs, monkeypatch):
     assert [mail[2] for mail in bbs.mesh.get_mail(ax_id)] == ["hello"]
 
 
-def test_web_client_reaches_a_one_letter_name(bbs, monkeypatch):
-    a_id = add_node(bbs, monkeypatch, 0xA1, "A")
+@pytest.mark.parametrize("name, typed", [("A", "ax"), ("\u0130", "\u0130x"), ("\u0130", "\u0130X")])
+def test_web_client_reaches_a_one_letter_name(bbs, monkeypatch, name, typed):
+    # The Turkish letter İ becomes two characters in lower case.
+    node_id = add_node(bbs, monkeypatch, 0xA1, name)
 
-    for step in ("b", "m", "s", "ax", "hello", "text", "end"):
+    for step in ("b", "m", "s", typed, "hello", "text", "end"):
         bbs(SENDER_NUM, step)
 
-    assert [mail[2] for mail in bbs.mesh.get_mail(a_id)] == ["hello"]
+    assert [mail[2] for mail in bbs.mesh.get_mail(node_id)] == ["hello"]
 
 
 @pytest.mark.parametrize("x", ["x", "X"])
