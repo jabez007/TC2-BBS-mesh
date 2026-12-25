@@ -9,6 +9,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+# On Windows, sending a signal ends the process and never runs its handler.
+needs_unix_signals = pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows can't deliver signals to a Python handler"
+)
+
 SENDER_NUM = 0x1234
 SENDER_ID = "!00001234"
 RECIPIENT_NUM = 0xABCD

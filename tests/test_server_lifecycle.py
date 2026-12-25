@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
+from conftest import needs_unix_signals
 
 import database_core
 
@@ -124,6 +125,7 @@ def wait_for(condition, timeout=15):
 
 
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT], ids=["docker-stop", "ctrl-c"])
+@needs_unix_signals
 def test_stop_signal_shuts_the_server_down_cleanly(tmp_path, signum):
     heartbeat = tmp_path / "bbs_heartbeat"
     proc = start_server(tmp_path)
@@ -151,6 +153,7 @@ def restore_signal_handlers():
         signal.signal(signum, handler)
 
 
+@needs_unix_signals
 def test_second_stop_signal_does_not_interrupt_shutdown(server, monkeypatch, tmp_path, restore_signal_handlers):
     config_file = tmp_path / "bbs.ini"
     write_config(config_file, f"[database]\ndb_path = {tmp_path / 'bbs.db'}\n")
@@ -230,6 +233,7 @@ runpy.run_path(server_path, run_name="__main__")
     ("stuck_in", "stop_when"),
     [("close", "bbs_heartbeat"), ("cleanup", "closing"), ("timer", "bbs_heartbeat")],
 )
+@needs_unix_signals
 def test_server_stops_while_the_radio_library_is_stuck(tmp_path, stuck_in, stop_when):
     write_config(tmp_path / "config.ini", f"[database]\ndb_path = {tmp_path / 'bbs.db'}\n")
     heartbeat = tmp_path / "bbs_heartbeat"
@@ -305,6 +309,7 @@ def test_heartbeat_cut_short_by_a_stop_signal_leaves_no_file_behind(server, monk
     assert list(health.iterdir()) == []
 
 
+@needs_unix_signals
 def test_stop_signal_during_cleanup_still_closes_the_radio(server, monkeypatch, tmp_path, restore_signal_handlers):
     config_file = tmp_path / "bbs.ini"
     write_config(config_file, f"[database]\ndb_path = {tmp_path / 'bbs.db'}\n")
@@ -337,6 +342,7 @@ def test_stop_signal_during_cleanup_still_closes_the_radio(server, monkeypatch, 
 
 
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+@needs_unix_signals
 def test_stop_signal_during_startup_shuts_down_cleanly(server, monkeypatch, tmp_path, restore_signal_handlers, signum):
     heartbeat = tmp_path / "bbs_heartbeat"
     monkeypatch.setenv("BBS_HEARTBEAT_PATH", str(heartbeat))
@@ -351,6 +357,7 @@ def test_stop_signal_during_startup_shuts_down_cleanly(server, monkeypatch, tmp_
 
 
 @pytest.mark.parametrize("waiting", ["for the next heartbeat", "to reconnect"])
+@needs_unix_signals
 def test_stop_signal_that_python_swallows_still_stops(server, monkeypatch, tmp_path, restore_signal_handlers, waiting):
     heartbeat = tmp_path / "bbs_heartbeat"
     monkeypatch.setenv("BBS_HEARTBEAT_PATH", str(heartbeat))
@@ -378,6 +385,7 @@ def test_stop_signal_that_python_swallows_still_stops(server, monkeypatch, tmp_p
     assert not heartbeat.exists(), "the BBS didn't shut down"
 
 
+@needs_unix_signals
 def test_stop_signal_while_a_log_line_is_written_still_stops(server, monkeypatch, tmp_path, restore_signal_handlers):
     class Terminal:
         """Refuses a write that starts during another one, as stderr does."""
