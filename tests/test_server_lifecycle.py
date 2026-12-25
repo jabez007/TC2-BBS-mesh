@@ -4,18 +4,16 @@ import contextlib
 import importlib
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 import pytest
-from conftest import needs_unix_signals
+from conftest import ROOT, needs_unix_signals
 
 import database_core
-
-SERVER = Path(__file__).resolve().parents[1] / "server.py"
 
 MENU_CONFIG = (
     "[menu]\n"
@@ -97,6 +95,15 @@ def test_heartbeat_interval_below_one_second_falls_back_to_the_default(
     assert app.heartbeat_interval == 10
 
 
+def copy_server(tmp_path):
+    """Copies the code, so that a server process can't read or change the project folder's data."""
+    folder = tmp_path / "project"
+    folder.mkdir()
+    for module in ROOT.glob("*.py"):
+        shutil.copy(module, folder)
+    return folder / "server.py"
+
+
 def start_server(tmp_path, db_path=None, interface=""):
     db_path = db_path or tmp_path / "bbs.db"
     write_config(
@@ -106,7 +113,7 @@ def start_server(tmp_path, db_path=None, interface=""):
     )
     env = dict(os.environ, BBS_HEARTBEAT_PATH=str(tmp_path / "bbs_heartbeat"))
     return subprocess.Popen(
-        [sys.executable, str(SERVER)],
+        [sys.executable, str(copy_server(tmp_path))],
         cwd=tmp_path,
         env=env,
         stdout=subprocess.PIPE,
@@ -253,10 +260,11 @@ runpy.run_path(server_path, run_name="__main__")
 def test_server_stops_while_something_is_stuck(tmp_path, stuck_in, stop_when):
     write_config(tmp_path / "config.ini", f"[database]\ndb_path = {tmp_path / 'bbs.db'}\n")
     heartbeat = tmp_path / "bbs_heartbeat"
+    server_file = copy_server(tmp_path)
     proc = subprocess.Popen(
-        [sys.executable, "-c", STUCK_SERVER, str(SERVER), stuck_in],
+        [sys.executable, "-c", STUCK_SERVER, str(server_file), stuck_in],
         cwd=tmp_path,
-        env=dict(os.environ, BBS_HEARTBEAT_PATH=str(heartbeat), PYTHONPATH=str(SERVER.parent)),
+        env=dict(os.environ, BBS_HEARTBEAT_PATH=str(heartbeat), PYTHONPATH=str(server_file.parent)),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,

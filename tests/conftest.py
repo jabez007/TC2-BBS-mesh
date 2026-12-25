@@ -14,6 +14,16 @@ needs_unix_signals = pytest.mark.skipif(
     sys.platform == "win32", reason="Windows can't deliver signals to a Python handler"
 )
 
+
+@pytest.fixture(autouse=True)
+def empty_project_folder(monkeypatch, tmp_path_factory):
+    """Keeps the project folder's own database, config.ini, and old data out of every test."""
+    folder = tmp_path_factory.mktemp("project")
+    monkeypatch.chdir(folder)
+    monkeypatch.setattr("database_core.__file__", str(folder / "database_core.py"))
+    monkeypatch.delenv("BBS_DB_PATH", raising=False)
+
+
 SENDER_NUM = 0x1234
 SENDER_ID = "!00001234"
 RECIPIENT_NUM = 0xABCD
