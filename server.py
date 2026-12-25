@@ -225,6 +225,17 @@ Multi-Mode BBS Engine
             self.last_rx_time = time.time()
         on_receive(packet, self.driver)
 
+    def _wait(self, seconds):
+        """
+        Sleeps until the time is up or the BBS is asked to stop.
+
+        A stop signal that arrives just before time.sleep() doesn't wake it, so
+        this sleeps for a second at most before it checks running again.
+        """
+        deadline = time.monotonic() + seconds
+        while self.running and (remaining := deadline - time.monotonic()) > 0:
+            time.sleep(min(1, remaining))
+
     def _run_monitoring_cycle(self, raw_interface):
         """
         The main health monitoring loop for an active radio session.
@@ -241,7 +252,7 @@ Multi-Mode BBS Engine
 
             if not transport_watchdog_enabled:
                 self._write_heartbeat("CONNECTED")
-                time.sleep(self.heartbeat_interval)
+                self._wait(self.heartbeat_interval)
                 continue
 
             # Layer 1: Hardware-level check for TCP disconnects.
@@ -294,7 +305,7 @@ Multi-Mode BBS Engine
                     logger.warning(f"Keepalive failed: {e}")
 
             self._write_heartbeat("CONNECTED")
-            time.sleep(self.heartbeat_interval)
+            self._wait(self.heartbeat_interval)
 
     def _session_cleanup(self):
         """
@@ -414,12 +425,13 @@ Multi-Mode BBS Engine
                     logger.exception("Session error. Cleanup and retrying...")
                 finally:
                     self._session_cleanup()
-                    if self.running:
-                        time.sleep(10)
+                    self._wait(10)
 
         except KeyboardInterrupt as stop:
             logger.info(f"Received {stop}.")
-            self.shutdown()
+
+        # Python can drop the KeyboardInterrupt, and then only the loop ends.
+        self.shutdown()
 
 
 if __name__ == "__main__":

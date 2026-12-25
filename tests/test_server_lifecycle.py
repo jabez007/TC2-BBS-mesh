@@ -1,5 +1,6 @@
 """BBSApp startup, configuration, and shutdown."""
 
+import contextlib
 import importlib
 import logging
 import os
@@ -275,6 +276,34 @@ def test_stop_signal_during_startup_shuts_down_cleanly(server, monkeypatch, tmp_
     server.BBSApp().run()
 
     assert not heartbeat.exists()
+
+
+@pytest.mark.parametrize("waiting", ["for the next heartbeat", "to reconnect"])
+def test_stop_signal_that_python_swallows_still_stops(server, monkeypatch, tmp_path, restore_signal_handlers, waiting):
+    heartbeat = tmp_path / "bbs_heartbeat"
+    monkeypatch.setenv("BBS_HEARTBEAT_PATH", str(heartbeat))
+    monkeypatch.setattr(sys, "argv", ["server.py", "--config", str(tmp_path / "config.ini")])
+    app = server.BBSApp()
+    real_sleep = time.sleep
+    waits = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        if len(waits) == 1:
+            # Python drops an exception raised in a destructor, so the handler's
+            # KeyboardInterrupt never reaches run().
+            with contextlib.suppress(KeyboardInterrupt):
+                os.kill(os.getpid(), signal.SIGTERM)
+        real_sleep(0.001)
+
+    monkeypatch.setattr("time.sleep", sleep)
+    if waiting == "to reconnect":
+        monkeypatch.setattr(app, "_run_monitoring_cycle", lambda _raw_interface: None)
+
+    app.run()
+
+    assert sum(waits) <= 1, "the BBS kept waiting after the signal"
+    assert not heartbeat.exists(), "the BBS didn't shut down"
 
 
 def test_stop_signal_while_a_log_line_is_written_still_stops(server, monkeypatch, tmp_path, restore_signal_handlers):
