@@ -193,8 +193,8 @@ def test_second_stop_signal_does_not_interrupt_shutdown(server, monkeypatch, tmp
 
 # Runs server.py with a radio library that gets stuck. Sleeps are 10 times
 # shorter, to keep the test fast.
-STUCK_RADIO_SERVER = """
-import runpy, sys, threading, time
+STUCK_SERVER = """
+import logging, os, runpy, sys, threading, time
 
 import config_init
 from radio_drivers import MeshtasticDriver
@@ -216,7 +216,18 @@ class Radio:
         threading.Event().wait()
 
 
+def block_log_output():
+    # A write to log output that nobody reads holds this lock until it finishes.
+    while "CONNECTED" not in open(os.environ["BBS_HEARTBEAT_PATH"]).read():
+        real_sleep(0.01)
+    logging.getLogger().handlers[0].acquire()
+    open("log_blocked", "w").close()
+    threading.Event().wait()
+
+
 def get_driver(config):
+    if stuck_in == "logging":
+        threading.Thread(target=block_log_output, daemon=True).start()
     if stuck_in == "timer":
         # The library's heartbeat timer. Python waits for it before it exits.
         Radio.close = lambda self: None
@@ -231,14 +242,19 @@ runpy.run_path(server_path, run_name="__main__")
 
 @pytest.mark.parametrize(
     ("stuck_in", "stop_when"),
-    [("close", "bbs_heartbeat"), ("cleanup", "closing"), ("timer", "bbs_heartbeat")],
+    [
+        ("close", "bbs_heartbeat"),
+        ("cleanup", "closing"),
+        ("timer", "bbs_heartbeat"),
+        ("logging", "log_blocked"),
+    ],
 )
 @needs_unix_signals
-def test_server_stops_while_the_radio_library_is_stuck(tmp_path, stuck_in, stop_when):
+def test_server_stops_while_something_is_stuck(tmp_path, stuck_in, stop_when):
     write_config(tmp_path / "config.ini", f"[database]\ndb_path = {tmp_path / 'bbs.db'}\n")
     heartbeat = tmp_path / "bbs_heartbeat"
     proc = subprocess.Popen(
-        [sys.executable, "-c", STUCK_RADIO_SERVER, str(SERVER), stuck_in],
+        [sys.executable, "-c", STUCK_SERVER, str(SERVER), stuck_in],
         cwd=tmp_path,
         env=dict(os.environ, BBS_HEARTBEAT_PATH=str(heartbeat), PYTHONPATH=str(SERVER.parent)),
         stdout=subprocess.PIPE,
@@ -260,7 +276,9 @@ def test_server_stops_while_the_radio_library_is_stuck(tmp_path, stuck_in, stop_
             proc.kill()
             proc.communicate()
 
-    assert "Exiting without" in output
+    assert proc.returncode == 1, output
+    # Blocked log output can't take the message.
+    assert ("Exiting without" in output) == (stuck_in != "logging")
     assert not heartbeat.exists()
 
 

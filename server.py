@@ -14,6 +14,7 @@ import _thread
 import contextlib
 import logging
 import os
+import queue
 import signal
 import tempfile
 import threading
@@ -371,8 +372,18 @@ Multi-Mode BBS Engine
         """
         time.sleep(self.stop_timeout)
         self._remove_heartbeat()
-        logger.error(f"Still stopping after {self.stop_timeout}s. Exiting without waiting for the radio.")
-        os._exit(1)
+        logged = queue.SimpleQueue()
+
+        def log_reason():
+            logger.error(f"Still stopping after {self.stop_timeout}s. Exiting without waiting for the radio.")
+            logged.put(True)
+
+        # Logging blocks when nothing reads the log output, so don't wait long.
+        try:
+            _thread.start_new_thread(log_reason, ())
+            logged.get(timeout=0.5)
+        finally:
+            os._exit(1)
 
     def _handle_stop_signal(self, signum, frame):
         """
