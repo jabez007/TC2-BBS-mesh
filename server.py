@@ -227,12 +227,14 @@ Multi-Mode BBS Engine
                 with contextlib.suppress(OSError):  # already moved, after a good write
                     os.remove(temp_path)
 
-    def _handle_packet(self, packet):
+    def _handle_packet(self, packet, interface=None):
         """
         Subscriber callback for incoming mesh packets. Updates timers and routes data.
 
         Args:
             packet (dict): The incoming Meshtastic packet.
+            interface: Raw radio interface supplied by Meshtastic. The BBS routes
+                packets through its configured driver.
         """
         with self.last_rx_lock:
             self.last_rx_time = time.time()
