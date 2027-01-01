@@ -3,7 +3,7 @@
 """
 TC²-BBS Server for Meshtastic by TheCommsChannel (TC²)
 Date: 02/27/2026
-Version: 2.0.0
+Version: 2.0.1
 
 Description:
 A modular Multi-Mode BBS Server. Orchestrates radio drivers,
