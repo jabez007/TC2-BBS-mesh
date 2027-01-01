@@ -9,9 +9,11 @@ import signal
 import subprocess
 import sys
 import time
+from unittest.mock import Mock
 
 import pytest
 from conftest import ROOT, needs_unix_signals
+from pubsub.core import Publisher
 
 import database_core
 
@@ -41,6 +43,23 @@ def server(monkeypatch, tmp_path):
     yield importlib.import_module("server")
     database_core.close_db_connection()
     database_core.set_db_path(None)
+
+
+def test_meshtastic_receive_accepts_the_radio_interface(server, monkeypatch):
+    app = server.BBSApp()
+    app.driver = object()
+    app.last_rx_time = 0
+    on_receive = Mock()
+    monkeypatch.setattr(server, "on_receive", on_receive)
+
+    # Meshtastic publishes undecoded packets directly on the parent topic.
+    publisher = Publisher()
+    publisher.subscribe(app._handle_packet, "meshtastic.receive")
+    packet = {"encrypted": b"payload"}
+    publisher.sendMessage("meshtastic.receive", packet=packet, interface=object())
+
+    assert app.last_rx_time > 0
+    on_receive.assert_called_once_with(packet, app.driver)
 
 
 def test_keepalive_interval_is_read_from_the_config_file(server, monkeypatch, tmp_path):
